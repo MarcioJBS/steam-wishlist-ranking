@@ -49,8 +49,17 @@ elif sys.platform == "darwin":
 else:
     FONTE_UI, FONTE_MONO = "DejaVu Sans", "DejaVu Sans Mono"
 
-NOMES_MODO = {"historia": "História", "historia_extras": "+ Extras", "completar": "Completar"}
+NOMES_MODO = {"historia": "História", "historia_extras": "+ Extras", "completar": "Platinar"}
 MODO_POR_NOME = {v: k for k, v in NOMES_MODO.items()}
+DESCRICAO_MODO = {
+    "historia": "Só a campanha principal, sem missões secundárias.",
+    "historia_extras": "Campanha principal mais missões secundárias.",
+    "completar": "Platina: 100% do jogo, com todas as conquistas e colecionáveis.",
+}
+
+# O que a janela grava sozinha no config.json ao fechar
+AJUSTES_SALVOS = ("pesos", "modo_horas", "custo_hora_referencia", "preco_maximo",
+                  "mostrar_jogos", "mostrar_dlcs")
 
 LARGURA_LATERAL_MIN = 230  # px, mínimo do painel lateral ao arrastar a divisória
 ALTURA_DETALHE_MIN = 150  # px, mínimo do painel de detalhes ao arrastar a divisória
@@ -220,39 +229,79 @@ class App(ctk.CTk):
                                                lambda v: "", apos=self._rotulos_pesos)
         self._rotulos_pesos()
 
-        self._titulo_secao(lat, "▍ HORAS DE JOGO")
+        self._titulo_secao(lat, "▍ DURAÇÃO DO JOGO")
+        self._legenda(lat, "Quantas horas contar no custo por hora (dados do HowLongToBeat):")
         self.seg_modo = ctk.CTkSegmentedButton(
-            lat, values=list(NOMES_MODO.values()), command=lambda _: self.recalcular(),
+            lat, values=list(NOMES_MODO.values()), command=self._mudou_modo,
             fg_color=PAINEL_2, selected_color=MAGENTA, selected_hover_color=ROSA,
             unselected_color=PAINEL_2, unselected_hover_color=BORDA,
             text_color=TEXTO, font=(FONTE_UI, 12))
         self.seg_modo.set(NOMES_MODO[self.cfg["modo_horas"]])
-        self.seg_modo.pack(fill="x", padx=14, pady=(2, 6))
+        self.seg_modo.pack(fill="x", padx=14, pady=(2, 4))
+        self.lbl_modo = self._legenda(lat, DESCRICAO_MODO[self.cfg["modo_horas"]], cor=CIANO)
 
-        self.slider_ref = self._slider(lat, "R$/hora que vale meia nota", 0.5, 15, 29,
+        self.slider_ref = self._slider(lat, "R$/hora que vale 50 pontos", 0.5, 15, 29,
                                        float(self.cfg["custo_hora_referencia"]),
                                        lambda v: f"R$ {v:.2f}".replace(".", ","))
+        self._legenda(lat, "Hora de jogo mais barata que isso sobe a nota; mais cara, desce.")
 
         self._titulo_secao(lat, "▍ FILTRO")
+        self._montar_botoes_tipo(lat)
         linha = ctk.CTkFrame(lat, fg_color="transparent")
         linha.pack(fill="x", padx=14)
-        ctk.CTkLabel(linha, text="Preço máximo R$", text_color=TEXTO,
+        ctk.CTkLabel(linha, text="Preço Máximo", text_color=TEXTO,
                      font=(FONTE_UI, 12)).pack(side="left")
-        self.ent_preco = ctk.CTkEntry(linha, width=80, fg_color=FUNDO, border_color=BORDA,
+        self.ent_preco = ctk.CTkEntry(linha, width=110, fg_color=FUNDO, border_color=BORDA,
                                       text_color=CIANO, font=(FONTE_MONO, 12),
-                                      placeholder_text="sem")
+                                      placeholder_text="Sem limite", justify="right")
         if self.cfg["preco_maximo"]:
             self.ent_preco.insert(0, str(self.cfg["preco_maximo"]))
         self.ent_preco.pack(side="right")
         self.ent_preco.bind("<Return>", lambda _: self.recalcular())
         self.ent_preco.bind("<FocusOut>", lambda _: self.recalcular())
+        self._legenda(lat, "Esconde os jogos acima desse valor, em R$. Vazio mostra todos.")
 
-        botoes = ctk.CTkFrame(lat, fg_color="transparent")
-        botoes.pack(side="bottom", fill="x", padx=14, pady=14)
-        self.btn_atualizar = self._botao(botoes, "⟳  Atualizar da Steam", self.atualizar,
-                                         destaque=True)
-        self._botao(botoes, "Exportar CSV", self.exportar)
-        self._botao(botoes, "Salvar ajustes no config", self.salvar_ajustes)
+    def _legenda(self, pai, texto, cor=TEXTO_FRACO):
+        """Texto pequeno de explicação; quebra de linha acompanha a largura do painel."""
+        lbl = ctk.CTkLabel(pai, text=texto, text_color=cor, anchor="w", justify="left",
+                           font=(FONTE_UI, 11), wraplength=215)
+        lbl.pack(fill="x", padx=14, pady=(0, 4))
+        pai.bind("<Configure>", lambda e: lbl.configure(wraplength=max(120, e.width - 32)),
+                 add="+")
+        return lbl
+
+    def _mudou_modo(self, nome):
+        self.lbl_modo.configure(text=DESCRICAO_MODO[MODO_POR_NOME.get(nome, "historia")])
+        self.recalcular()
+
+    def _montar_botoes_tipo(self, pai):
+        """Dois botões que ligam/desligam: Jogo e DLC."""
+        self.mostrar = {"jogos": bool(self.cfg["mostrar_jogos"]),
+                        "dlcs": bool(self.cfg["mostrar_dlcs"])}
+        self.botoes_tipo = {}
+        linha = ctk.CTkFrame(pai, fg_color="transparent")
+        linha.pack(fill="x", padx=14, pady=(0, 8))
+        linha.grid_columnconfigure((0, 1), weight=1, uniform="tipo")
+        for coluna, (chave, rotulo) in enumerate((("jogos", "Jogo"), ("dlcs", "DLC"))):
+            b = ctk.CTkButton(linha, text=rotulo, height=30, corner_radius=6, border_width=1,
+                              font=(FONTE_UI, 12, "bold"),
+                              command=lambda k=chave: self._alternar_tipo(k))
+            b.grid(row=0, column=coluna, sticky="ew", padx=(0, 4) if coluna == 0 else (4, 0))
+            self.botoes_tipo[chave] = b
+            self._pintar_botao_tipo(chave)
+
+    def _pintar_botao_tipo(self, chave):
+        ligado = self.mostrar[chave]
+        self.botoes_tipo[chave].configure(
+            fg_color=MAGENTA if ligado else "transparent",
+            hover_color=ROSA if ligado else PAINEL_2,
+            border_color=MAGENTA if ligado else BORDA,
+            text_color=FUNDO if ligado else TEXTO_FRACO)
+
+    def _alternar_tipo(self, chave):
+        self.mostrar[chave] = not self.mostrar[chave]
+        self._pintar_botao_tipo(chave)
+        self.recalcular()
 
     def _slider(self, pai, rotulo, de, ate, passos, valor, fmt, apos=None):
         caixa = ctk.CTkFrame(pai, fg_color="transparent")
@@ -285,17 +334,6 @@ class App(ctk.CTk):
         for s in self.sliders.values():
             pct = s.get() / soma * 100 if soma > 0 else 0
             s.rotulo_valor.configure(text=f"{pct:.0f}%")
-
-    def _botao(self, pai, texto, acao, destaque=False):
-        b = ctk.CTkButton(
-            pai, text=texto, command=acao, corner_radius=6, height=34,
-            fg_color=MAGENTA if destaque else "transparent",
-            hover_color=ROSA if destaque else PAINEL_2,
-            border_color=MAGENTA if destaque else CIANO, border_width=1,
-            text_color=FUNDO if destaque else CIANO,
-            font=(FONTE_UI, 13, "bold" if destaque else "normal"))
-        b.pack(fill="x", pady=4)
-        return b
 
     def _montar_centro(self):
         centro = ctk.CTkFrame(self, fg_color=FUNDO, corner_radius=0)
@@ -362,7 +400,7 @@ class App(ctk.CTk):
         for tecla, acao, comando in (("F5", "Atualizar", self.atualizar),
                                      ("F6", "Exportar", self.exportar),
                                      ("Enter", "Abrir na Steam", self.abrir_steam),
-                                     ("F10", "Sair", self.destroy)):
+                                     ("F10", "Sair", self.sair)):
             self._botao_atalho(rod, tecla, acao, comando)
         self.lbl_conta = tk.Label(rod, text="Trocar conta", bg=FUNDO, fg=CIANO, cursor="hand2",
                                   font=(FONTE_MONO, 10, "underline"))
@@ -404,8 +442,9 @@ class App(ctk.CTk):
     def _atalhos(self):
         self.bind("<F5>", lambda _: self.atualizar())
         self.bind("<F6>", lambda _: self.exportar())
-        self.bind("<F10>", lambda _: self.destroy())
-        self.bind("<Escape>", lambda _: self.destroy())
+        self.bind("<F10>", lambda _: self.sair())
+        self.bind("<Escape>", lambda _: self.sair())
+        self.protocol("WM_DELETE_WINDOW", self.sair)  # o X da janela também salva
 
     # ---------------------------------------------------------------- dados
     def _config_da_tela(self) -> dict:
@@ -413,6 +452,8 @@ class App(ctk.CTk):
         cfg["pesos"] = {k: round(s.get(), 2) for k, s in self.sliders.items()}
         cfg["modo_horas"] = MODO_POR_NOME.get(self.seg_modo.get(), "historia")
         cfg["custo_hora_referencia"] = round(self.slider_ref.get(), 2)
+        cfg["mostrar_jogos"] = self.mostrar["jogos"]
+        cfg["mostrar_dlcs"] = self.mostrar["dlcs"]
         texto = self.ent_preco.get().strip().replace("R$", "").replace(",", ".")
         try:
             cfg["preco_maximo"] = float(texto) if texto else 0
@@ -424,11 +465,15 @@ class App(ctk.CTk):
         """Pergunta o Steam ID, grava no config e busca de novo."""
         if self.buscando:
             return
-        novo = JanelaSteamId(self, self.cfg.get("steam_id", "")).pedir()
-        if not novo:
+        resposta = JanelaSteamId(self, self.cfg.get("steam_id", "")).pedir()
+        if not resposta:
             return
+        novo, lembrar = resposta
         try:
-            rk.salvar_steam_id(self.caminho_cfg, novo)
+            if lembrar:
+                rk.salvar_steam_id(self.caminho_cfg, novo)
+            else:  # vale só até fechar o programa; na próxima abertura pergunta de novo
+                rk.esquecer_steam_id(self.caminho_cfg)
         except OSError as e:
             self._status(f"Não consegui salvar o ID: {e}", ROSA)
             return
@@ -444,7 +489,6 @@ class App(ctk.CTk):
                 self._status("Informe seu Steam ID para começar (clique em 'Trocar conta')", ROSA)
             return
         self.buscando = True
-        self.btn_atualizar.configure(state="disabled", text="Buscando...")
         self.progresso.pack(side="right", padx=10)
         self.progresso.set(0)
         threading.Thread(target=self._buscar, daemon=True).start()
@@ -509,7 +553,6 @@ class App(ctk.CTk):
 
     def _fim_busca(self):
         self.buscando = False
-        self.btn_atualizar.configure(state="normal", text="⟳  Atualizar da Steam")
         self.progresso.pack_forget()
 
     def recalcular(self):
@@ -643,22 +686,26 @@ class App(ctk.CTk):
             self._status(f"CSV salvo em {destino}", VERDE)
 
     def salvar_ajustes(self):
-        """Grava pesos, modo de horas, referência e preço máximo no config.json."""
+        """Grava pesos, modo de horas, filtros e preço máximo no config.json.
+        Roda sozinho ao fechar a janela."""
+        if self.demo:
+            return
         cfg = self._config_da_tela()
         try:
             dados = {}
             if self.caminho_cfg.exists():
                 dados = json.loads(self.caminho_cfg.read_text(encoding="utf-8"))
-            for k in ("pesos", "modo_horas", "custo_hora_referencia", "preco_maximo"):
+            for k in AJUSTES_SALVOS:
                 dados[k] = cfg[k]
             self.caminho_cfg.write_text(json.dumps(dados, ensure_ascii=False, indent=2),
                                         encoding="utf-8")
-            self.cfg.update({k: dados[k] for k in ("pesos", "modo_horas",
-                                                   "custo_hora_referencia",
-                                                   "preco_maximo")})
-            self._status(f"Ajustes salvos em {self.caminho_cfg.name}", VERDE)
+            self.cfg.update({k: dados[k] for k in AJUSTES_SALVOS})
         except OSError as e:
             self._status(f"Não consegui salvar: {e}", ROSA)
+
+    def sair(self):
+        self.salvar_ajustes()
+        self.destroy()
 
     def _status(self, texto, cor=TEXTO_FRACO):
         self.lbl_status.configure(text=texto[:110], fg=cor)
@@ -670,9 +717,9 @@ class JanelaSteamId(ctk.CTkToplevel):
     def __init__(self, pai, atual: str = ""):
         super().__init__(pai, fg_color=PAINEL)
         self.title("Seu Steam ID")
-        self.geometry("520x300")
+        self.geometry("520x350")
         self.resizable(False, False)
-        self.resultado: str | None = None
+        self.resultado: tuple[str, bool] | None = None  # (steam_id, lembrar)
         self.transient(pai)
 
         ctk.CTkLabel(self, text="▍ QUAL É A SUA CONTA?", text_color=MAGENTA, anchor="w",
@@ -692,6 +739,11 @@ class JanelaSteamId(ctk.CTkToplevel):
         self.erro = ctk.CTkLabel(self, text="", text_color=ROSA, anchor="w",
                                  font=(FONTE_UI, 12))
         self.erro.pack(fill="x", padx=22)
+        self.lembrar = ctk.CTkCheckBox(
+            self, text="Lembrar meu ID neste computador", fg_color=MAGENTA, hover_color=ROSA,
+            border_color=BORDA, text_color=TEXTO, font=(FONTE_UI, 12), checkmark_color=FUNDO)
+        self.lembrar.select()
+        self.lembrar.pack(anchor="w", padx=22, pady=(2, 0))
         ctk.CTkButton(self, text="Continuar", command=self._confirmar, height=36,
                       fg_color=MAGENTA, hover_color=ROSA, text_color=FUNDO,
                       font=(FONTE_UI, 13, "bold")).pack(fill="x", padx=22, pady=(8, 0))
@@ -703,10 +755,10 @@ class JanelaSteamId(ctk.CTkToplevel):
         if not valor:
             self.erro.configure(text="Não reconheci. Use os 17 dígitos, o link ou o nome do perfil.")
             return
-        self.resultado = valor
+        self.resultado = (valor, bool(self.lembrar.get()))
         self.destroy()
 
-    def pedir(self) -> str | None:
+    def pedir(self) -> tuple[str, bool] | None:
         self.after(100, self.grab_set)
         self.wait_window()
         return self.resultado

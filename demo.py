@@ -19,7 +19,9 @@ EXEMPLOS = {
     1245620: ("Elden Ring", 229.90, 160.93, 114.95, 92, 700000, 59, 101, 134),
     999990: ("Jogo Indie Pequeno", 19.99, 9.99, 9.99, 90, 25, 4, 6, 9),
     999991: ("Jogo Em Pré-venda", None, None, None, 0, 0, None, None, None),
+    999992: ("Expansão de Exemplo", 59.99, 29.99, 29.99, 90, 5000, 12, 18, 25),
 }
+TIPOS = {999992: "dlc"}  # o resto é "game"
 
 
 # Etiquetas inventadas (gen:1 ação, gen:3 aventura, gen:23 indie, gen:28 simulação, ...)
@@ -31,6 +33,7 @@ GENEROS = {
     1245620: ["gen:1", "gen:3", "gen:25", "cat:2"],
     999990: ["gen:23", "cat:2"],
     999991: [],
+    999992: ["gen:3", "cat:2"],
 }
 # Quanto a conta de exemplo jogou, em minutos
 JOGADOS = {1145360: 3000, 413150: 6000, 367520: 1500}
@@ -70,12 +73,12 @@ class FonteDemo:
         nome, cheio, atual, *_ = EXEMPLOS[appid]
         if cheio is None:
             return {"name": nome, "is_free": False, "price_overview": None,
-                    "tokens": GENEROS[appid]}
+                    "type": TIPOS.get(appid, "game"), "tokens": GENEROS[appid]}
         desconto = round(100 * (1 - atual / cheio))
         return {"name": nome, "is_free": False,
                 "price_overview": {"initial": round(cheio * 100), "final": round(atual * 100),
                                    "discount_percent": desconto},
-                "tokens": GENEROS[appid]}
+                "type": TIPOS.get(appid, "game"), "tokens": GENEROS[appid]}
 
     def analises(self, appid):
         _, _, _, _, pct, total, *_ = EXEMPLOS[appid]

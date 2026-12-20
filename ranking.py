@@ -66,6 +66,17 @@ CATEGORIAS_UTEIS = {1, 2, 9, 36, 38, 49}
 # Cookies para a página da loja abrir sem a tela de idade e com os nomes em inglês
 COOKIES_LOJA = {"birthtime": "631152001", "mature_content": "1",
                 "wants_mature_content": "1", "Steam_Language": "english"}
+# Nomes em inglês dos gêneros/categorias da loja, iguais aos das tags da comunidade
+# (assim "Ação" do gênero e "Action" da tag viram a mesma etiqueta, sem contar em dobro)
+NOMES_GENERO = {"1": "Action", "2": "Strategy", "3": "RPG", "4": "Casual", "9": "Racing",
+                "18": "Sports", "23": "Indie", "25": "Adventure", "28": "Simulation",
+                "29": "Massively Multiplayer"}
+NOMES_CATEGORIA = {"1": "Multiplayer", "2": "Singleplayer", "9": "Co-op", "36": "PvP",
+                   "38": "Online Co-Op", "49": "PvP"}
+# Tags que dizem COMO se joga, não O QUE é o jogo: pesam menos na comparação
+TAGS_DE_MODO = {"tag:Singleplayer", "tag:Multiplayer", "tag:Co-op", "tag:Online Co-Op",
+                "tag:PvP", "tag:Local Co-Op", "tag:Local Multiplayer", "tag:Online PvP"}
+PESO_TAG_DE_MODO = 0.35
 TAGS_POR_JOGO = 8  # as tags mais votadas de cada jogo entram na comparação
 MIN_MINUTOS_PERFIL = 30  # jogos com menos de 30 min não contam como "jogado"
 
@@ -104,6 +115,9 @@ CONFIG_PADRAO = {
     "horas_manuais": {},
     # Ignorar jogos acima deste preço atual (0 = sem limite)
     "preco_maximo": 0,
+    # Quais tipos aparecem na lista (a janela tem um botão para cada)
+    "mostrar_jogos": True,
+    "mostrar_dlcs": True,
     "pausa_entre_requisicoes": 1.2,
     "arquivo_csv": "ranking.csv",
     "usar_cache": True,
@@ -118,6 +132,7 @@ CONFIG_PADRAO = {
 class Jogo:
     appid: int
     nome: str = ""
+    tipo: str = ""  # "game", "dlc", ... como a loja classifica
     gratis: bool = False
     preco_atual: float | None = None
     preco_cheio: float | None = None
@@ -173,6 +188,15 @@ def salvar_steam_id(caminho: Path, steam_id: str) -> None:
         dados = json.loads(caminho.read_text(encoding="utf-8"))
     dados["steam_id"] = steam_id
     caminho.write_text(json.dumps(dados, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def esquecer_steam_id(caminho: Path) -> None:
+    """Tira o steam_id do config.json (sem mexer no resto), para o programa perguntar de novo."""
+    if not caminho.exists():
+        return
+    dados = json.loads(caminho.read_text(encoding="utf-8"))
+    if dados.pop("steam_id", None) is not None:
+        caminho.write_text(json.dumps(dados, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def carregar_config(caminho: Path) -> dict:
@@ -398,6 +422,12 @@ class Coletor:
             except ValueError:  # a Steam devolveu HTML em vez de JSON
                 self._analises_bloqueadas = True
                 print("  (a Steam bloqueou as avaliações; usando o SteamSpy)", flush=True)
+        pagina = (self._dados_da_loja(appid) or {}).get("avaliacoes")
+        if pagina:  # funciona até para DLC e jogos novos, que o SteamSpy não tem
+            res = {"total_positive": pagina[0], "total_reviews": pagina[1],
+                   "review_score_desc": "fonte: página da loja"}
+            self.cache.guardar(chave, res)
+            return res
         spy = self.steamspy(appid)
         total = spy.get("positive", 0) + spy.get("negative", 0)
         if not total:
@@ -426,10 +456,10 @@ class Coletor:
         self.cache.guardar(chave, res)
         return res
 
-    def _tags_da_loja(self, appid: int) -> list[str] | None:
-        """Tags da página do jogo na loja, em inglês e na ordem de votos.
-        None se a página não respondeu (aí vale o SteamSpy)."""
-        chave = f"tagsloja:{appid}"
+    def _dados_da_loja(self, appid: int) -> dict | None:
+        """Lê a página do jogo na loja (em inglês): tags e nota de avaliações.
+        None se a página não respondeu."""
+        chave = f"loja:{appid}"
         em_cache = self.cache.pegar(chave)
         if em_cache is not None:
             return em_cache
@@ -439,14 +469,15 @@ class Coletor:
             r.raise_for_status()
         except Exception:  # sem rede, 429, etc.
             return None
-        nomes = extrair_tags_da_pagina(r.text)
-        self.cache.guardar(chave, nomes)
-        return nomes
+        dados = {"tags": extrair_tags_da_pagina(r.text),
+                 "avaliacoes": extrair_avaliacoes_da_pagina(r.text)}
+        self.cache.guardar(chave, dados)
+        return dados
 
     def tags(self, appid: int) -> list[str]:
         """As etiquetas mais votadas pela comunidade ("tag:Roguelike", ...).
         Vêm da página da loja; se ela não responder ou vier sem tags, do SteamSpy."""
-        nomes = self._tags_da_loja(appid)
+        nomes = (self._dados_da_loja(appid) or {}).get("tags") or []
         if not nomes:
             votos = self.steamspy(appid).get("tags") or {}
             nomes = sorted(votos, key=lambda t: -votos[t])
@@ -726,6 +757,27 @@ def extrair_tags_da_pagina(html: str) -> list[str]:
         return []
 
 
+def extrair_avaliacoes_da_pagina(html: str) -> tuple[int, int] | None:
+    """(positivas, total) lido de "79% of the 1,980 user reviews for this game are positive".
+    None se a página não mostra nota (poucas avaliações)."""
+    achado = re.search(r"(\d{1,3})% of the ([\d.,]+) user reviews for this game", html)
+    if not achado:
+        return None
+    total = int(re.sub(r"[.,]", "", achado.group(2)))
+    return (round(total * int(achado.group(1)) / 100), total) if total else None
+
+
+def etiquetas_do_jogo(tokens_loja: list[str], tags: list[str]) -> list[str]:
+    """Junta gêneros/categorias da loja e tags da comunidade numa lista só, sem repetir."""
+    nomes = []
+    for t in tokens_loja:
+        tipo, _, ident = t.partition(":")
+        tabela = NOMES_GENERO if tipo == "gen" else NOMES_CATEGORIA if tipo == "cat" else {}
+        if ident in tabela:
+            nomes.append(f"tag:{tabela[ident]}")
+    return list(dict.fromkeys(nomes + tags))
+
+
 def tokens_do_jogo(det: dict) -> list[str]:
     """Gêneros e algumas categorias da loja, como etiquetas ("gen:1", "cat:2")."""
     tokens = [f"gen:{g['id']}" for g in det.get("genres") or [] if g.get("id")]
@@ -741,7 +793,8 @@ def calcular_idf(listas_de_tokens: list[list[str]]) -> dict[str, float]:
     for tokens in listas_de_tokens:
         for t in set(tokens):
             freq[t] = freq.get(t, 0) + 1
-    return {t: math.log((1 + total) / (1 + n)) + 1 for t, n in freq.items()}
+    return {t: (math.log((1 + total) / (1 + n)) + 1)
+            * (PESO_TAG_DE_MODO if t in TAGS_DE_MODO else 1.0) for t, n in freq.items()}
 
 
 def construir_perfil(jogados: list[tuple[str, int, list[str]]],
@@ -798,7 +851,7 @@ def jogos_do_perfil(cfg: dict, fonte) -> list[tuple[str, int, list[str]]]:
         itens = []
         for appid, minutos in jogados[:max(1, int(cfg["afinidade_jogos"]))]:
             det = fonte.detalhes(appid)
-            tokens = ((det or {}).get("tokens") or []) + fonte.tags(appid)
+            tokens = etiquetas_do_jogo((det or {}).get("tokens") or [], fonte.tags(appid))
             if det and tokens:
                 itens.append((det.get("name") or str(appid), minutos, tokens))
         return itens
@@ -833,7 +886,8 @@ def coletar_jogos(cfg: dict, fonte, progresso=None) -> list[Jogo]:
             jogos.append(j)
             continue
         j.nome = det.get("name") or f"(app {appid})"
-        j.tokens = (det.get("tokens") or []) + fonte.tags(appid)
+        j.tipo = det.get("type") or ""
+        j.tokens = etiquetas_do_jogo(det.get("tokens") or [], fonte.tags(appid))
         progresso(n, len(appids), j.nome)
         j.gratis = bool(det.get("is_free"))
         po = det.get("price_overview")
@@ -883,6 +937,11 @@ def coletar_jogos(cfg: dict, fonte, progresso=None) -> list[Jogo]:
     return jogos
 
 
+def tipo_visivel(jogo: Jogo, cfg: dict) -> bool:
+    """DLC segue o botão "DLC"; todo o resto (jogo, tipo desconhecido) segue o botão "Jogo"."""
+    return cfg["mostrar_dlcs"] if jogo.tipo == "dlc" else cfg["mostrar_jogos"]
+
+
 def pontuar(jogos: list[Jogo], cfg: dict) -> list[Jogo]:
     """Calcula as notas com a config atual e devolve a lista ordenada.
     Pode ser chamado de novo (ex.: ao mexer nos pesos) sem buscar nada na rede."""
@@ -910,6 +969,7 @@ def pontuar(jogos: list[Jogo], cfg: dict) -> list[Jogo]:
     if cfg["preco_maximo"]:
         visiveis = [j for j in jogos
                     if j.preco_atual is None or j.preco_atual <= cfg["preco_maximo"]]
+    visiveis = [j for j in visiveis if tipo_visivel(j, cfg)]
     return sorted(visiveis, key=lambda j: (j.nota_final is None, -(j.nota_final or 0)))
 
 

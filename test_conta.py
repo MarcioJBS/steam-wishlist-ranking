@@ -73,7 +73,9 @@ def _coletor(tmp_path):
     cfg = rk.carregar_config(tmp_path / "x.json")
     cfg["historico_local"] = False
     cfg["pausa_entre_requisicoes"] = 0
-    return rk.Coletor(cfg, rk.Cache(tmp_path / "c.json", False, 1))
+    coletor = rk.Coletor(cfg, rk.Cache(tmp_path / "c.json", False, 1))
+    coletor._dados_da_loja = lambda appid: None  # sem rede: a página da loja não responde
+    return coletor
 
 
 def test_analises_usa_steamspy_quando_a_steam_devolve_html(tmp_path, monkeypatch):
@@ -119,3 +121,22 @@ def test_analises_steamspy_fora_do_ar_nao_derruba(tmp_path, monkeypatch):
     monkeypatch.setattr(coletor, "_get", falso)
 
     assert coletor.analises(1) == {}
+
+
+def test_esquecer_steam_id_remove_so_o_id(tmp_path):
+    caminho = tmp_path / "config.json"
+    caminho.write_text(json.dumps({"steam_id": "76561190000000001", "pais": "BR"}), encoding="utf-8")
+
+    rk.esquecer_steam_id(caminho)
+
+    assert json.loads(caminho.read_text(encoding="utf-8")) == {"pais": "BR"}
+
+
+def test_esquecer_steam_id_sem_arquivo_ou_sem_id_nao_quebra(tmp_path):
+    rk.esquecer_steam_id(tmp_path / "nao_existe.json")
+    caminho = tmp_path / "config.json"
+    caminho.write_text(json.dumps({"pais": "BR"}), encoding="utf-8")
+
+    rk.esquecer_steam_id(caminho)
+
+    assert json.loads(caminho.read_text(encoding="utf-8")) == {"pais": "BR"}

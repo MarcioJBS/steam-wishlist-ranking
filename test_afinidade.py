@@ -129,7 +129,7 @@ def test_tags_devolve_as_mais_votadas_em_ordem(tmp_path, monkeypatch):
     cfg["pausa_entre_requisicoes"] = 0
     coletor = rk.Coletor(cfg, rk.Cache(tmp_path / "c.json", False, 1))
     votos = {f"T{i}": i for i in range(1, 13)}  # T12 é a mais votada
-    monkeypatch.setattr(coletor, "_tags_da_loja", lambda appid: None)
+    monkeypatch.setattr(coletor, "_dados_da_loja", lambda appid: None)
     monkeypatch.setattr(coletor, "_get", lambda *a, **k: {"positive": 1, "negative": 1, "tags": votos})
 
     tags = coletor.tags(1)
@@ -147,7 +147,7 @@ def test_tags_sem_resposta_do_steamspy_devolve_lista_vazia(tmp_path, monkeypatch
     def cai(*a, **k):
         raise OSError("sem rede")
 
-    monkeypatch.setattr(coletor, "_tags_da_loja", lambda appid: None)
+    monkeypatch.setattr(coletor, "_dados_da_loja", lambda appid: None)
     monkeypatch.setattr(coletor, "_get", cai)
 
     assert coletor.tags(1) == []
@@ -157,7 +157,7 @@ def test_tags_preferem_a_pagina_da_loja_e_nao_chamam_o_steamspy(tmp_path, monkey
     cfg = rk.carregar_config(tmp_path / "x.json")
     cfg["historico_local"] = False
     coletor = rk.Coletor(cfg, rk.Cache(tmp_path / "c.json", False, 1))
-    monkeypatch.setattr(coletor, "_tags_da_loja", lambda appid: ["Open World", "RPG"])
+    monkeypatch.setattr(coletor, "_dados_da_loja", lambda appid: {"tags": ["Open World", "RPG"], "avaliacoes": None})
 
     def nao_deve_chamar(*a, **k):
         raise AssertionError("SteamSpy chamado sem necessidade")
@@ -172,7 +172,7 @@ def test_tags_da_loja_vazia_cai_no_steamspy(tmp_path, monkeypatch):
     cfg["historico_local"] = False
     cfg["pausa_entre_requisicoes"] = 0
     coletor = rk.Coletor(cfg, rk.Cache(tmp_path / "c.json", False, 1))
-    monkeypatch.setattr(coletor, "_tags_da_loja", lambda appid: [])
+    monkeypatch.setattr(coletor, "_dados_da_loja", lambda appid: {"tags": [], "avaliacoes": None})
     monkeypatch.setattr(coletor, "_get", lambda *a, **k: {"tags": {"Co-op": 9, "Indie": 3}})
 
     assert coletor.tags(1) == ["tag:Co-op", "tag:Indie"]
@@ -187,3 +187,96 @@ def test_extrair_tags_da_pagina_le_os_nomes_na_ordem():
 def test_extrair_tags_da_pagina_sem_bloco_ou_json_quebrado():
     assert rk.extrair_tags_da_pagina("<html>sem tags</html>") == []
     assert rk.extrair_tags_da_pagina("InitAppTagModal( 1, [{quebrado], [] )") == []
+
+
+# ---- avaliações lidas da página, etiquetas sem contar em dobro ---------------
+def test_extrair_avaliacoes_da_pagina_le_porcentagem_e_total():
+    html = "<div>79% of the 1,980 user reviews for this game are positive.</div>"
+
+    assert rk.extrair_avaliacoes_da_pagina(html) == (1564, 1980)
+
+
+def test_extrair_avaliacoes_da_pagina_sem_nota_devolve_none():
+    assert rk.extrair_avaliacoes_da_pagina("<html>Need more user reviews</html>") is None
+
+
+def test_avaliacoes_vem_da_pagina_quando_steam_bloqueia_e_steamspy_nao_tem(tmp_path, monkeypatch):
+    cfg = rk.carregar_config(tmp_path / "x.json")
+    cfg["historico_local"] = False
+    cfg["pausa_entre_requisicoes"] = 0
+    coletor = rk.Coletor(cfg, rk.Cache(tmp_path / "c.json", False, 1))
+    monkeypatch.setattr(coletor, "_dados_da_loja", lambda appid: {"tags": [], "avaliacoes": (79, 100)})
+
+    def get(url, params=None, loja=False):
+        if "appreviews" in url:
+            raise ValueError("html")
+        return {"positive": 0, "negative": 0, "tags": {}}
+
+    monkeypatch.setattr(coletor, "_get", get)
+
+    res = coletor.analises(1)
+
+    assert (res["total_positive"], res["total_reviews"]) == (79, 100)
+
+
+def test_etiquetas_juntam_genero_categoria_e_tag_sem_repetir():
+    tokens_loja = ["gen:1", "gen:3", "cat:2", "cat:38", "gen:999"]
+    tags = ["tag:Action", "tag:Hunting"]
+
+    assert rk.etiquetas_do_jogo(tokens_loja, tags) == [
+        "tag:Action", "tag:RPG", "tag:Singleplayer", "tag:Online Co-Op", "tag:Hunting"]
+
+
+def test_tag_de_modo_pesa_menos_que_tag_de_conteudo():
+    idf = rk.calcular_idf([["tag:Multiplayer", "tag:Souls-like"], ["tag:Multiplayer", "tag:Souls-like"]])
+
+    assert idf["tag:Multiplayer"] < idf["tag:Souls-like"]
+
+
+def test_jogo_so_com_modo_em_comum_parece_menos_que_o_de_mesmo_conteudo():
+    itens = [("Coop", 6000, ["tag:Co-op", "tag:Multiplayer", "tag:Physics"]),
+             ("Rpg", 6000, ["tag:Action RPG", "tag:Souls-like", "tag:Singleplayer"])]
+    mh = ["tag:Co-op", "tag:Multiplayer", "tag:Hunting"]            # só tem o modo em comum
+    sosia = ["tag:Action RPG", "tag:Souls-like", "tag:Singleplayer"]  # mesmo conteúdo
+    idf = rk.calcular_idf([t for _, _, t in itens] + [mh, sosia])
+    perfil = rk.construir_perfil(itens, idf)
+
+    assert rk.afinidade_bruta(sosia, perfil) > rk.afinidade_bruta(mh, perfil)
+
+
+# ---- botões Jogo / DLC ------------------------------------------------------
+def _lista_mista():
+    return [rk.Jogo(appid=1, nome="Base", tipo="game", preco_atual=10.0),
+            rk.Jogo(appid=2, nome="Expansão", tipo="dlc", preco_atual=10.0),
+            rk.Jogo(appid=3, nome="Sem tipo", tipo="", preco_atual=10.0)]
+
+
+def _nomes(jogos):
+    return sorted(j.nome for j in jogos)
+
+
+def test_por_padrao_mostra_jogos_e_dlcs():
+    cfg = rk.carregar_config(rk.PASTA / "inexistente.json")
+
+    assert _nomes(rk.pontuar(_lista_mista(), cfg)) == ["Base", "Expansão", "Sem tipo"]
+
+
+def test_desligar_dlc_esconde_so_as_dlcs():
+    cfg = rk.carregar_config(rk.PASTA / "inexistente.json")
+    cfg["mostrar_dlcs"] = False
+
+    assert _nomes(rk.pontuar(_lista_mista(), cfg)) == ["Base", "Sem tipo"]
+
+
+def test_desligar_jogo_deixa_so_as_dlcs():
+    cfg = rk.carregar_config(rk.PASTA / "inexistente.json")
+    cfg["mostrar_jogos"] = False
+
+    assert _nomes(rk.pontuar(_lista_mista(), cfg)) == ["Expansão"]
+
+
+def test_desligar_os_dois_deixa_a_lista_vazia():
+    cfg = rk.carregar_config(rk.PASTA / "inexistente.json")
+    cfg["mostrar_jogos"] = cfg["mostrar_dlcs"] = False
+
+    assert rk.pontuar(_lista_mista(), cfg) == []
