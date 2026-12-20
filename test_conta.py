@@ -1,0 +1,121 @@
+"""Testes do Steam ID digitado pela pessoa e das chaves embutidas no .exe."""
+import json
+from types import SimpleNamespace
+
+import pytest
+
+import ranking as rk
+
+
+@pytest.mark.parametrize("texto, esperado", [
+    ("76561190000000001", "76561190000000001"),
+    ("  76561190000000001/ ", "76561190000000001"),
+    ("https://steamcommunity.com/profiles/76561190000000001/", "76561190000000001"),
+    ("https://steamcommunity.com/id/meuperfil/", "meuperfil"),
+    ("meuperfil", "meuperfil"),
+])
+def test_normalizar_steam_id_aceita_formatos_validos(texto, esperado):
+    assert rk.normalizar_steam_id(texto) == esperado
+
+
+@pytest.mark.parametrize("texto", ["", "   ", "12345", "a", "nome com espaço", "x&key=1", None])
+def test_normalizar_steam_id_recusa_o_que_nao_e_perfil(texto):
+    assert rk.normalizar_steam_id(texto) is None
+
+
+def test_salvar_steam_id_preserva_o_resto_do_config(tmp_path):
+    caminho = tmp_path / "config.json"
+    caminho.write_text(json.dumps({"pais": "BR", "pesos": {"desconto": 0.5}}), encoding="utf-8")
+
+    rk.salvar_steam_id(caminho, "76561190000000001")
+
+    dados = json.loads(caminho.read_text(encoding="utf-8"))
+    assert dados == {"pais": "BR", "pesos": {"desconto": 0.5}, "steam_id": "76561190000000001"}
+
+
+def test_salvar_steam_id_cria_o_arquivo_se_nao_existir(tmp_path):
+    caminho = tmp_path / "novo.json"
+
+    rk.salvar_steam_id(caminho, "meuperfil")
+
+    assert json.loads(caminho.read_text(encoding="utf-8")) == {"steam_id": "meuperfil"}
+
+
+def test_chaves_embutidas_preenchem_o_que_o_config_nao_tem(tmp_path, monkeypatch):
+    monkeypatch.setattr(rk, "_EMBUTIDAS", SimpleNamespace(STEAM_API_KEY="k1", GGDEALS_API_KEY="k2"))
+    for var in ("STEAM_API_KEY", "GGDEALS_API_KEY", "ITAD_API_KEY"):
+        monkeypatch.delenv(var, raising=False)
+
+    cfg = rk.carregar_config(tmp_path / "inexistente.json")
+
+    assert (cfg["steam_api_key"], cfg["ggdeals_api_key"], cfg["itad_api_key"]) == ("k1", "k2", "")
+
+
+def test_chave_do_config_tem_prioridade_sobre_a_embutida(tmp_path, monkeypatch):
+    monkeypatch.setattr(rk, "_EMBUTIDAS", SimpleNamespace(STEAM_API_KEY="embutida"))
+    monkeypatch.delenv("STEAM_API_KEY", raising=False)
+    caminho = tmp_path / "config.json"
+    caminho.write_text(json.dumps({"steam_api_key": "do_config"}), encoding="utf-8")
+
+    assert rk.carregar_config(caminho)["steam_api_key"] == "do_config"
+
+
+def test_sem_modulo_de_chaves_nada_quebra(tmp_path, monkeypatch):
+    monkeypatch.setattr(rk, "_EMBUTIDAS", None)
+    for var in ("STEAM_API_KEY", "GGDEALS_API_KEY", "ITAD_API_KEY"):
+        monkeypatch.delenv(var, raising=False)
+
+    assert rk.carregar_config(tmp_path / "x.json")["steam_api_key"] == ""
+
+
+# ---- avaliações: Steam bloqueada -> SteamSpy -------------------------------
+def _coletor(tmp_path):
+    cfg = rk.carregar_config(tmp_path / "x.json")
+    cfg["historico_local"] = False
+    cfg["pausa_entre_requisicoes"] = 0
+    return rk.Coletor(cfg, rk.Cache(tmp_path / "c.json", False, 1))
+
+
+def test_analises_usa_steamspy_quando_a_steam_devolve_html(tmp_path, monkeypatch):
+    coletor = _coletor(tmp_path)
+    chamadas = []
+
+    def falso(url, params=None, loja=False):
+        chamadas.append(url)
+        if "appreviews" in url:
+            raise ValueError("html no lugar de json")
+        return {"positive": 90, "negative": 10}
+
+    monkeypatch.setattr(coletor, "_get", falso)
+
+    res = coletor.analises(1)
+    coletor.analises(2)
+
+    assert (res["total_positive"], res["total_reviews"]) == (90, 100)
+    assert sum("appreviews" in u for u in chamadas) == 1  # só tenta a Steam uma vez
+
+
+def test_analises_sem_dados_no_steamspy_devolve_vazio(tmp_path, monkeypatch):
+    coletor = _coletor(tmp_path)
+
+    def falso(url, params=None, loja=False):
+        if "appreviews" in url:
+            raise ValueError("html")
+        return {"positive": 0, "negative": 0}
+
+    monkeypatch.setattr(coletor, "_get", falso)
+
+    assert coletor.analises(1) == {}
+
+
+def test_analises_steamspy_fora_do_ar_nao_derruba(tmp_path, monkeypatch):
+    coletor = _coletor(tmp_path)
+
+    def falso(url, params=None, loja=False):
+        if "appreviews" in url:
+            raise ValueError("html")
+        raise OSError("sem rede")
+
+    monkeypatch.setattr(coletor, "_get", falso)
+
+    assert coletor.analises(1) == {}

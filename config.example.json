@@ -1,0 +1,29 @@
+{
+  "_leia": "Copie para config.json e preencha. Não compartilhe o config.json: ele guarda suas chaves.",
+  "steam_id": "",
+  "steam_api_key": "",
+  "ggdeals_api_key": "",
+  "itad_api_key": "",
+  "_fonte_historico_opcoes": "auto | ggdeals | cheapshark | itad | local",
+  "fonte_historico": "auto",
+  "historico_local": true,
+  "pais": "BR",
+  "_modo_horas_opcoes": "historia | historia_extras | completar",
+  "modo_horas": "historia",
+  "pesos": {
+    "desconto": 0.35,
+    "qualidade": 0.35,
+    "custo_hora": 0.3,
+    "afinidade": 0.25
+  },
+  "afinidade_jogos": 30,
+  "custo_hora_referencia": 3.0,
+  "min_analises": 50,
+  "hltb_similaridade_minima": 0.6,
+  "horas_manuais": {},
+  "preco_maximo": 0,
+  "pausa_entre_requisicoes": 1.2,
+  "arquivo_csv": "ranking.csv",
+  "usar_cache": true,
+  "cache_horas_validade": 12
+}
