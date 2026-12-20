@@ -9,19 +9,29 @@ Ordena os jogos da sua lista de desejos pelos que mais valem a compra agora, com
 
 Quando falta uma parte (por exemplo, o HowLongToBeat não achou o jogo), a nota usa só as outras e a coluna `avisos` do CSV diz o que faltou.
 
-## Como rodar no Windows
+## Usar o programa pronto (Windows)
+
+1. Baixe o `SteamWishlistRanking.exe` na aba **Releases** deste repositório.
+2. Abra o arquivo e informe o seu Steam ID. A sua lista de desejos e os "Detalhes do jogo" do perfil precisam estar públicos.
+3. Aguarde a busca. Na primeira vez ela demora alguns minutos; depois fica rápida.
+
+Se o Windows avisar que o aplicativo não é reconhecido, clique em **Mais informações** e depois em **Executar assim mesmo**.
+
+## Rodar pelo código
 
 1. Instale o Python 3.10 ou mais novo (python.org, marque "Add Python to PATH").
 2. Abra o terminal nesta pasta e instale as dependências:
    ```
    py -m pip install -r requirements.txt
    ```
-3. Copie `config.example.json` para `config.json` e preencha `steam_id`, `steam_api_key` e, se quiser o menor preço histórico em reais, `ggdeals_api_key` (ou `itad_api_key`).
-4. Rode:
+3. Copie `config.example.json` para `config.json` e preencha:
+   - `steam_id`: o seu Steam ID (obrigatório);
+   - `steam_api_key`: a chave da Steam, necessária para a nota de afinidade com os jogos que você mais joga;
+   - `ggdeals_api_key` (ou `itad_api_key`): opcional, traz o menor preço histórico em reais.
+4. Para ver o ranking no terminal e salvar o `ranking.csv` (abre direto no Excel em português):
    ```
    py ranking.py
    ```
-   Sai uma tabela no terminal e o arquivo `ranking.csv` (abre direto no Excel em português).
 5. Ou abra a janela, onde dá para mexer nos pesos, trocar o modo de horas e ordenar clicando no título de cada coluna:
    ```
    py gui.py
