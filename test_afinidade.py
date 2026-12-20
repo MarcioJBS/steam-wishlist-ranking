@@ -90,3 +90,62 @@ def test_peso_zero_ignora_afinidade_e_nao_avisa():
 
 def test_texto_recomendado_sem_notas():
     assert "Nenhum" in rk.texto_recomendado([rk.Jogo(appid=1)])
+
+
+# ---- raridade das etiquetas (IDF) e tags da comunidade ---------------------
+def test_idf_etiqueta_comum_vale_menos_que_a_rara():
+    listas = [["gen:1", "tag:Roguelike"], ["gen:1"], ["gen:1"], ["gen:1", "tag:Co-op"]]
+
+    idf = rk.calcular_idf(listas)
+
+    assert idf["gen:1"] < idf["tag:Roguelike"]
+
+
+def test_afinidade_pesa_a_tag_rara_mais_que_o_genero_comum():
+    itens = [("Isaac", 6000, ["gen:1", "tag:Roguelike"]),
+             ("Outro", 600, ["gen:1", "tag:Co-op"])]
+    candidatos = [["gen:1", "tag:Roguelike"], ["gen:1", "tag:Open World"]]
+    idf = rk.calcular_idf([t for _, _, t in itens] + candidatos)
+    perfil = rk.construir_perfil(itens, idf)
+
+    parecido = rk.afinidade_bruta(candidatos[0], perfil)
+    so_genero_comum = rk.afinidade_bruta(candidatos[1], perfil)
+
+    assert parecido > so_genero_comum
+
+
+def test_parecidos_com_nao_cita_jogo_sem_relacao():
+    itens = [("Isaac", 6000, ["gen:1", "tag:Roguelike", "tag:Pixel Graphics"])]
+    candidato = ["gen:1", "tag:Open World", "tag:RPG", "tag:Story Rich"]
+    idf = rk.calcular_idf([itens[0][2], candidato])
+    perfil = rk.construir_perfil(itens, idf)
+
+    assert rk.parecidos_com(candidato, perfil) == []
+
+
+def test_tags_devolve_as_mais_votadas_em_ordem(tmp_path, monkeypatch):
+    cfg = rk.carregar_config(tmp_path / "x.json")
+    cfg["historico_local"] = False
+    cfg["pausa_entre_requisicoes"] = 0
+    coletor = rk.Coletor(cfg, rk.Cache(tmp_path / "c.json", False, 1))
+    votos = {f"T{i}": i for i in range(1, 13)}  # T12 é a mais votada
+    monkeypatch.setattr(coletor, "_get", lambda *a, **k: {"positive": 1, "negative": 1, "tags": votos})
+
+    tags = coletor.tags(1)
+
+    assert len(tags) == rk.TAGS_POR_JOGO
+    assert tags[0] == "tag:T12"
+
+
+def test_tags_sem_resposta_do_steamspy_devolve_lista_vazia(tmp_path, monkeypatch):
+    cfg = rk.carregar_config(tmp_path / "x.json")
+    cfg["historico_local"] = False
+    cfg["pausa_entre_requisicoes"] = 0
+    coletor = rk.Coletor(cfg, rk.Cache(tmp_path / "c.json", False, 1))
+
+    def cai(*a, **k):
+        raise OSError("sem rede")
+
+    monkeypatch.setattr(coletor, "_get", cai)
+
+    assert coletor.tags(1) == []

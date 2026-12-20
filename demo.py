@@ -52,6 +52,9 @@ class FonteDemo:
         self.cfg = cfg
         self.historico = HistoricoDemo()
 
+    def tags(self, appid):
+        return []
+
     def jogos_jogados(self):
         return list(JOGADOS.items())
 

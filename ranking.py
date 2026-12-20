@@ -63,6 +63,7 @@ FONTES_HISTORICO = ("auto", "ggdeals", "cheapshark", "itad", "local")
 
 # Categorias da loja que dizem algo sobre o gosto (1 multi, 2 solo, 9 co-op, ...)
 CATEGORIAS_UTEIS = {1, 2, 9, 36, 38, 49}
+TAGS_POR_JOGO = 8  # as tags mais votadas de cada jogo entram na comparação
 MIN_MINUTOS_PERFIL = 30  # jogos com menos de 30 min não contam como "jogado"
 
 MODOS_HORAS = {
@@ -390,26 +391,39 @@ class Coletor:
             except ValueError:  # a Steam devolveu HTML em vez de JSON
                 self._analises_bloqueadas = True
                 print("  (a Steam bloqueou as avaliações; usando o SteamSpy)", flush=True)
-        res = self._analises_steamspy(appid)
-        if res:
-            self.cache.guardar(chave, res)
+        spy = self.steamspy(appid)
+        total = spy.get("positive", 0) + spy.get("negative", 0)
+        if not total:
+            return {}
+        res = {"total_positive": spy["positive"], "total_reviews": total,
+               "review_score_desc": "fonte: SteamSpy"}
+        self.cache.guardar(chave, res)
         return res
 
-    def _analises_steamspy(self, appid: int) -> dict:
-        """Mesmo formato da Steam. Devolve {} se o SteamSpy não responder (não vai pro cache)."""
+    def steamspy(self, appid: int) -> dict:
+        """{"positive", "negative", "tags": {nome: votos}} do SteamSpy.
+        Devolve {} se ele não responder (e então não vai para o cache)."""
+        chave = f"spy:{appid}"
+        em_cache = self.cache.pegar(chave)
+        if em_cache is not None:
+            return em_cache
         try:
             dados = self._get(STEAMSPY_API, {"request": "appdetails", "appid": appid},
                               loja=True) or {}
-            positivas = int(dados.get("positive") or 0)
-            total = positivas + int(dados.get("negative") or 0)
-        except (ValueError, TypeError, OSError):
+            tags = dados.get("tags")
+            res = {"positive": int(dados.get("positive") or 0),
+                   "negative": int(dados.get("negative") or 0),
+                   "tags": tags if isinstance(tags, dict) else {}}
+        except Exception:  # sem rede, HTTP ou JSON inválido: segue sem esses dados
             return {}
-        except Exception:  # erro HTTP etc.: segue sem avaliação deste jogo
-            return {}
-        if not total:
-            return {}
-        return {"total_positive": positivas, "total_reviews": total,
-                "review_score_desc": "fonte: SteamSpy"}
+        self.cache.guardar(chave, res)
+        return res
+
+    def tags(self, appid: int) -> list[str]:
+        """As etiquetas mais votadas pela comunidade ("tag:Roguelike", ...)."""
+        votos = self.steamspy(appid).get("tags") or {}
+        melhores = sorted(votos, key=lambda t: -votos[t])[:TAGS_POR_JOGO]
+        return [f"tag:{t}" for t in melhores]
 
     # --- IsThereAnyDeal ----------------------------------------------------
     def precos_historicos(self, appids: list[int]) -> dict[int, dict]:
@@ -682,55 +696,79 @@ def tokens_do_jogo(det: dict) -> list[str]:
     return tokens
 
 
-def construir_perfil(jogados: list[tuple[str, int, list[str]]]) -> dict | None:
-    """jogados = [(nome, minutos, tokens)]. Cada etiqueta pesa o log das horas jogadas,
-    então 500 h num gênero pesa mais que 5 h, mas sem esmagar o resto."""
+def calcular_idf(listas_de_tokens: list[list[str]]) -> dict[str, float]:
+    """Etiquetas que quase todo jogo tem ("Ação") valem pouco; as raras ("Roguelike") valem mais."""
+    total = len(listas_de_tokens)
+    freq: dict[str, int] = {}
+    for tokens in listas_de_tokens:
+        for t in set(tokens):
+            freq[t] = freq.get(t, 0) + 1
+    return {t: math.log((1 + total) / (1 + n)) + 1 for t, n in freq.items()}
+
+
+def construir_perfil(jogados: list[tuple[str, int, list[str]]],
+                     idf: dict[str, float] | None = None) -> dict | None:
+    """jogados = [(nome, minutos, tokens)]. Cada etiqueta pesa o log das horas jogadas
+    vezes a sua raridade (idf), então 500 h num gênero pesa mais que 5 h, sem esmagar o resto."""
+    idf = idf or {}
     pesos: dict[str, float] = {}
     for _, minutos, tokens in jogados:
         w = math.log1p(minutos / 60)
         for t in tokens:
-            pesos[t] = pesos.get(t, 0.0) + w
+            pesos[t] = pesos.get(t, 0.0) + w * idf.get(t, 1.0)
     if not pesos:
         return None
-    return {"pesos": pesos, "norma": math.sqrt(sum(v * v for v in pesos.values())),
+    return {"pesos": pesos, "idf": idf,
+            "norma": math.sqrt(sum(v * v for v in pesos.values())),
             "jogos": [(nome, set(tokens)) for nome, _, tokens in jogados if tokens]}
 
 
 def afinidade_bruta(tokens: list[str], perfil: dict | None) -> float | None:
-    """Cosseno entre as etiquetas do jogo e o perfil (0 a 1)."""
+    """Cosseno entre as etiquetas do jogo (pesadas pela raridade) e o perfil (0 a 1)."""
     if not tokens or not perfil:
         return None
-    soma = sum(perfil["pesos"].get(t, 0.0) for t in tokens)
-    return soma / (math.sqrt(len(tokens)) * perfil["norma"])
+    idf = perfil["idf"]
+    g = {t: idf.get(t, 1.0) for t in set(tokens)}
+    produto = sum(perfil["pesos"].get(t, 0.0) * v for t, v in g.items())
+    norma_jogo = math.sqrt(sum(v * v for v in g.values()))
+    return produto / (norma_jogo * perfil["norma"])
 
 
-def parecidos_com(tokens: list[str], perfil: dict | None, quantos: int = 2) -> list[str]:
-    """Os jogos já jogados mais parecidos (Jaccard das etiquetas)."""
+def parecidos_com(tokens: list[str], perfil: dict | None, quantos: int = 2,
+                  minimo: float = 0.2) -> list[str]:
+    """Os jogos já jogados mais parecidos (Jaccard pesado pela raridade das etiquetas).
+    Só entra quem passa de `minimo`: melhor não citar ninguém do que citar um jogo sem relação."""
     if not tokens or not perfil:
         return []
+    idf = perfil["idf"]
     alvo = set(tokens)
-    pontos = [(len(alvo & t) / len(alvo | t), nome) for nome, t in perfil["jogos"]]
-    pontos = [p for p in pontos if p[0] > 0]
+
+    def peso(conj):
+        return sum(idf.get(t, 1.0) for t in conj)
+
+    pontos = [(peso(alvo & t) / peso(alvo | t), nome) for nome, t in perfil["jogos"]]
+    pontos = [p for p in pontos if p[0] >= minimo]
     pontos.sort(key=lambda p: -p[0])
     return [nome for _, nome in pontos[:quantos]]
 
 
-def perfil_da_conta(cfg: dict, fonte) -> dict | None:
-    """Monta o perfil de gosto com os jogos mais jogados. None se não der."""
+def jogos_do_perfil(cfg: dict, fonte) -> list[tuple[str, int, list[str]]]:
+    """Os jogos mais jogados da conta com as suas etiquetas: [(nome, minutos, tokens)]."""
     try:
         jogados = [(a, m) for a, m in fonte.jogos_jogados() if m >= MIN_MINUTOS_PERFIL]
         jogados.sort(key=lambda x: -x[1])
         itens = []
         for appid, minutos in jogados[:max(1, int(cfg["afinidade_jogos"]))]:
             det = fonte.detalhes(appid)
-            if det and det.get("tokens"):
-                itens.append((det.get("name") or str(appid), minutos, det["tokens"]))
-        return construir_perfil(itens)
+            tokens = ((det or {}).get("tokens") or []) + fonte.tags(appid)
+            if det and tokens:
+                itens.append((det.get("name") or str(appid), minutos, tokens))
+        return itens
     except SystemExit:
         raise
     except Exception as e:  # sem perfil a nota segue sem afinidade
         print(f"  (afinidade indisponível: {type(e).__name__})", flush=True)
-        return None
+        return []
 
 
 # ---------------------------------------------------------------------------
@@ -745,7 +783,7 @@ def coletar_jogos(cfg: dict, fonte, progresso=None) -> list[Jogo]:
     progresso = progresso or (lambda n, t, nome: None)
     appids = fonte.lista_desejos()
     progresso(0, len(appids), "")
-    perfil = perfil_da_conta(cfg, fonte)
+    itens_perfil = jogos_do_perfil(cfg, fonte)
     jogos: list[Jogo] = []
     for n, appid in enumerate(appids, 1):
         j = Jogo(appid=appid)
@@ -757,9 +795,7 @@ def coletar_jogos(cfg: dict, fonte, progresso=None) -> list[Jogo]:
             jogos.append(j)
             continue
         j.nome = det.get("name") or f"(app {appid})"
-        j.tokens = det.get("tokens") or []
-        j.afinidade_bruta = afinidade_bruta(j.tokens, perfil)
-        j.parecido_com = parecidos_com(j.tokens, perfil)
+        j.tokens = (det.get("tokens") or []) + fonte.tags(appid)
         progresso(n, len(appids), j.nome)
         j.gratis = bool(det.get("is_free"))
         po = det.get("price_overview")
@@ -779,6 +815,13 @@ def coletar_jogos(cfg: dict, fonte, progresso=None) -> list[Jogo]:
 
         j.horas_por_modo, j.horas_fonte = fonte.horas(j.nome)
         jogos.append(j)
+
+    # Afinidade: só dá para pesar a raridade das etiquetas depois de ver todos os jogos
+    idf = calcular_idf([t for _, _, t in itens_perfil] + [j.tokens for j in jogos if j.tokens])
+    perfil = construir_perfil(itens_perfil, idf)
+    for j in jogos:
+        j.afinidade_bruta = afinidade_bruta(j.tokens, perfil)
+        j.parecido_com = parecidos_com(j.tokens, perfil)
 
     # Menor preço histórico (depende do preço cheio, por isso vem depois)
     try:
