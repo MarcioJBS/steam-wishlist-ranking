@@ -16,31 +16,19 @@ Quando falta uma parte (por exemplo, o HowLongToBeat não achou o jogo), a nota 
    ```
    py -m pip install -r requirements.txt
    ```
-3. Veja um exemplo sem precisar de chaves (dados inventados):
-   ```
-   py ranking.py --demo --config config.example.json
-   ```
-4. Copie `config.example.json` para `config.json` e preencha `steam_id`, `steam_api_key` e, se quiser o menor preço histórico em reais, `ggdeals_api_key` (ou `itad_api_key`).
-5. Rode:
+3. Copie `config.example.json` para `config.json` e preencha `steam_id`, `steam_api_key` e, se quiser o menor preço histórico em reais, `ggdeals_api_key` (ou `itad_api_key`).
+4. Rode:
    ```
    py ranking.py
    ```
    Sai uma tabela no terminal e o arquivo `ranking.csv` (abre direto no Excel em português).
-6. Ou abra a janela, onde dá para mexer nos pesos, trocar o modo de horas e ordenar clicando no título de cada coluna:
+5. Ou abra a janela, onde dá para mexer nos pesos, trocar o modo de horas e ordenar clicando no título de cada coluna:
    ```
    py gui.py
    ```
    Se o `steam_id` estiver vazio, a janela pergunta na primeira abertura.
 
 Na primeira vez demora alguns minutos, porque a loja da Steam limita o número de consultas. As respostas ficam guardadas em `.cache.json` por 12 horas, então as próximas rodadas são rápidas. Use `--sem-cache` para buscar tudo de novo.
-
-Se preferir não deixar as chaves no arquivo, use variáveis de ambiente (elas têm prioridade sobre o config):
-```
-set STEAM_ID=7656119...
-set STEAM_API_KEY=...
-set ITAD_API_KEY=...
-py ranking.py
-```
 
 ## O que você precisa
 
@@ -62,25 +50,3 @@ Não compartilhe o `config.json`: ele guarda suas chaves.
 | `hltb_similaridade_minima` | quão parecido o nome tem de ser para aceitar as horas do HowLongToBeat |
 | `horas_manuais` | corrige horas na mão: `{"1145360": 40}` (chave é o appid) |
 | `preco_maximo` | esconde jogos acima desse preço (0 = sem limite) |
-
-## Gerar o .exe (Windows)
-
-```
-py -m pip install -r requirements-dev.txt
-py empacotar.py
-```
-Sai `dist/SteamWishlistRanking.exe`, que não precisa de Python. O script embute no executável as chaves do seu `config.json`, mas não o seu `steam_id`, o cache nem o histórico de preços. Quem abre o .exe informa o próprio Steam ID. **Atenção:** chaves dentro de um executável podem ser extraídas por quem souber como; compartilhe só com quem você confia e troque as chaves se vazarem.
-
-## Testes
-
-```
-py -m pytest
-```
-
-## Limites
-
-- A Steam às vezes bloqueia a consulta de avaliações (redireciona para a página inicial). Nesse caso o programa usa o SteamSpy como alternativa.
-
-- O HowLongToBeat não tem API oficial. A biblioteca `howlongtobeatpy` pode quebrar quando o site muda; nesse caso atualize com `py -m pip install -U howlongtobeatpy` ou use `horas_manuais`.
-- Jogos multiplayer ou sem fim (simuladores, roguelikes) costumam ter horas baixas ou ausentes no HowLongToBeat, o que distorce o custo por hora. Vale corrigir esses em `horas_manuais`.
-- Jogos em pré-venda ou fora da loja brasileira aparecem no fim, sem nota.
