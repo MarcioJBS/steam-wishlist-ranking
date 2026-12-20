@@ -11,3 +11,6 @@ build/
 *.spec
 __pycache__/
 .pytest_cache/
+
+# testes locais (não vão para o GitHub)
+test_*.py
