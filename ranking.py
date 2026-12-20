@@ -42,11 +42,6 @@ def _pasta_de_dados() -> Path:
 
 PASTA = _pasta_de_dados()
 
-try:  # gerado só na hora de montar o .exe (empacotar.py); não existe no código-fonte
-    import _chaves_embutidas as _EMBUTIDAS
-except ImportError:
-    _EMBUTIDAS = None
-
 # ---------------------------------------------------------------------------
 # Endereços das APIs
 # ---------------------------------------------------------------------------
@@ -174,6 +169,9 @@ class Jogo:
 # ---------------------------------------------------------------------------
 # Configuração
 # ---------------------------------------------------------------------------
+CAMPOS_DA_CONTA = ("steam_id", "steam_api_key", "ggdeals_api_key")
+
+
 def normalizar_steam_id(texto: str) -> str | None:
     """Aceita o número de 17 dígitos, o link do perfil ou o nome personalizado.
     Devolve o que vale usar, ou None se não parecer um perfil da Steam."""
@@ -185,21 +183,22 @@ def normalizar_steam_id(texto: str) -> str | None:
     return t if re.fullmatch(r"[A-Za-z0-9_-]{2,32}", t) else None
 
 
-def salvar_steam_id(caminho: Path, steam_id: str) -> None:
-    """Grava só o steam_id no config.json, sem mexer no resto."""
+def salvar_campos(caminho: Path, campos: dict[str, str]) -> None:
+    """Grava só estes campos no config.json (Steam ID e chaves), sem mexer no resto."""
     dados = {}
     if caminho.exists():
         dados = json.loads(caminho.read_text(encoding="utf-8"))
-    dados["steam_id"] = steam_id
+    dados.update(campos)
     caminho.write_text(json.dumps(dados, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def esquecer_steam_id(caminho: Path) -> None:
-    """Tira o steam_id do config.json (sem mexer no resto), para o programa perguntar de novo."""
+def esquecer_campos(caminho: Path, nomes: tuple[str, ...] = CAMPOS_DA_CONTA) -> None:
+    """Tira estes campos do config.json (sem mexer no resto), para o programa perguntar de novo."""
     if not caminho.exists():
         return
     dados = json.loads(caminho.read_text(encoding="utf-8"))
-    if dados.pop("steam_id", None) is not None:
+    removidos = [n for n in nomes if dados.pop(n, None) is not None]
+    if removidos:
         caminho.write_text(json.dumps(dados, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
@@ -213,10 +212,6 @@ def carregar_config(caminho: Path) -> dict:
                 cfg["pesos"].update(v)
             elif not k.startswith("_"):
                 cfg[k] = v
-    # Chaves que vieram embutidas no .exe, se o config não trouxer as suas
-    for chave in ("steam_api_key", "ggdeals_api_key", "itad_api_key"):
-        if not cfg.get(chave):
-            cfg[chave] = getattr(_EMBUTIDAS, chave.upper(), "")
     # Variáveis de ambiente têm prioridade (bom para não deixar chave em arquivo)
     for env, chave in (("STEAM_ID", "steam_id"),
                        ("STEAM_API_KEY", "steam_api_key"),
@@ -1128,7 +1123,7 @@ def main(argv=None):
         digitado = normalizar_steam_id(input("Seu Steam ID (17 dígitos, link ou nome do perfil): "))
         if digitado:
             cfg["steam_id"] = digitado
-            salvar_steam_id(Path(args.config), digitado)
+            salvar_campos(Path(args.config), {"steam_id": digitado})
     if not cfg["steam_id"]:
         raise SystemExit("Falta o steam_id. Preencha no config.json ou na variável "
                          "de ambiente STEAM_ID.")

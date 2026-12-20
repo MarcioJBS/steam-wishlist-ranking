@@ -413,31 +413,31 @@ class App(ctk.CTk):
         return cfg
 
     def trocar_conta(self):
-        """Pergunta o Steam ID, grava no config e busca de novo."""
+        """Pergunta Steam ID e chaves, grava no config (se a pessoa quiser) e busca de novo."""
         if self.buscando:
             return
-        resposta = JanelaSteamId(self, self.cfg.get("steam_id", "")).pedir()
+        resposta = JanelaConta(self, self.cfg).pedir()
         if not resposta:
             return
-        novo, lembrar = resposta
+        campos, lembrar = resposta
         try:
             if lembrar:
-                rk.salvar_steam_id(self.caminho_cfg, novo)
+                rk.salvar_campos(self.caminho_cfg, campos)
             else:  # vale só até fechar o programa; na próxima abertura pergunta de novo
-                rk.esquecer_steam_id(self.caminho_cfg)
+                rk.esquecer_campos(self.caminho_cfg)
         except OSError as e:
-            self._status(f"Não consegui salvar o ID: {e}", ROSA)
+            self._status(f"Não consegui salvar os dados: {e}", ROSA)
             return
-        self.cfg["steam_id"] = novo
+        self.cfg.update(campos)
         self.atualizar()
 
     def atualizar(self):
         if self.buscando:
             return
-        if not self.cfg["steam_id"]:
+        if not (self.cfg["steam_id"] and self.cfg["steam_api_key"]):
             self.trocar_conta()
-            if not self.cfg["steam_id"]:
-                self._status("Informe seu Steam ID para começar (clique em 'Trocar conta')", ROSA)
+            if not (self.cfg["steam_id"] and self.cfg["steam_api_key"]):
+                self._status("Informe seu Steam ID e a chave da Steam (botão 'Trocar conta')", ROSA)
             return
         self.buscando = True
         self.progresso.pack(side="right", padx=10)
@@ -686,54 +686,79 @@ class App(ctk.CTk):
         self.lbl_status.configure(text=texto[:110], fg=cor)
 
 
-class JanelaSteamId(ctk.CTkToplevel):
-    """Pergunta o Steam ID na primeira abertura (ou ao trocar de conta)."""
+LINK_CHAVE_STEAM = "https://steamcommunity.com/dev/apikey"
+LINK_CHAVE_GGDEALS = "https://gg.deals/api/"
 
-    def __init__(self, pai, atual: str = ""):
+
+class JanelaConta(ctk.CTkToplevel):
+    """Pede Steam ID e chaves de API na primeira abertura (ou ao trocar de conta)."""
+
+    def __init__(self, pai, atual: dict):
         super().__init__(pai, fg_color=PAINEL)
-        self.title("Seu Steam ID")
-        self.geometry("520x350")
+        self.title("Sua conta e suas chaves")
+        self.geometry("540x520")
         self.resizable(False, False)
-        self.resultado: tuple[str, bool] | None = None  # (steam_id, lembrar)
+        self.resultado: tuple[dict, bool] | None = None  # (campos, lembrar)
         self.transient(pai)
 
-        ctk.CTkLabel(self, text="▍ QUAL É A SUA CONTA?", text_color=MAGENTA, anchor="w",
-                     font=(FONTE_MONO, 14, "bold")).pack(fill="x", padx=22, pady=(20, 6))
-        ctk.CTkLabel(
-            self, anchor="w", justify="left", text_color=TEXTO, font=(FONTE_UI, 12),
-            text=("Cole o número de 17 dígitos do seu perfil, o link do perfil ou o nome\n"
-                  "personalizado. Você acha no seu perfil da Steam, na barra de endereço.\n\n"
-                  "Sua lista de desejos e 'Detalhes do jogo' precisam estar públicos\n"
-                  "(Perfil > Editar perfil > Privacidade).")).pack(fill="x", padx=22)
-        self.campo = ctk.CTkEntry(self, placeholder_text="7656119... ou link do perfil",
-                                  fg_color=FUNDO, border_color=BORDA, text_color=TEXTO,
-                                  height=36, font=(FONTE_MONO, 12))
-        self.campo.pack(fill="x", padx=22, pady=(14, 4))
-        if atual:
-            self.campo.insert(0, atual)
-        self.erro = ctk.CTkLabel(self, text="", text_color=ROSA, anchor="w",
-                                 font=(FONTE_UI, 12))
-        self.erro.pack(fill="x", padx=22)
+        ctk.CTkLabel(self, text="▍ SUA CONTA", text_color=MAGENTA, anchor="w",
+                     font=(FONTE_MONO, 14, "bold")).pack(fill="x", padx=22, pady=(18, 4))
+        self.campo_id = self._campo(
+            "Steam ID: número de 17 dígitos, link ou nome do perfil. Sua lista de desejos e "
+            "'Detalhes do jogo' precisam estar públicos.",
+            "7656119... ou link do perfil", atual.get("steam_id", ""))
+        self.campo_steam = self._campo(
+            "Chave da API da Steam (obrigatória, grátis):",
+            "cole a chave aqui", atual.get("steam_api_key", ""), LINK_CHAVE_STEAM)
+        self.campo_gg = self._campo(
+            "Chave da API do GG.deals (opcional, grátis). Sem ela não há menor preço histórico:",
+            "cole a chave aqui", atual.get("ggdeals_api_key", ""), LINK_CHAVE_GGDEALS)
+
+        self.erro = ctk.CTkLabel(self, text="", text_color=ROSA, anchor="w", font=(FONTE_UI, 12))
+        self.erro.pack(fill="x", padx=22, pady=(8, 0))
         self.lembrar = ctk.CTkCheckBox(
-            self, text="Lembrar meu ID neste computador", fg_color=MAGENTA, hover_color=ROSA,
+            self, text="Lembrar meus dados neste computador", fg_color=MAGENTA, hover_color=ROSA,
             border_color=BORDA, text_color=TEXTO, font=(FONTE_UI, 12), checkmark_color=FUNDO)
         self.lembrar.select()
         self.lembrar.pack(anchor="w", padx=22, pady=(2, 0))
+        ctk.CTkLabel(self, anchor="w", justify="left", text_color=TEXTO_FRACO, font=(FONTE_UI, 11),
+                     text="Ficam só neste computador, na pasta de dados do programa.").pack(
+            fill="x", padx=22)
         ctk.CTkButton(self, text="Continuar", command=self._confirmar, height=36,
                       fg_color=MAGENTA, hover_color=ROSA, text_color=FUNDO,
-                      font=(FONTE_UI, 13, "bold")).pack(fill="x", padx=22, pady=(8, 0))
-        self.campo.bind("<Return>", lambda _: self._confirmar())
-        self.after(150, self.campo.focus_set)
+                      font=(FONTE_UI, 13, "bold")).pack(fill="x", padx=22, pady=(10, 0))
+        self.campo_id.bind("<Return>", lambda _: self._confirmar())
+        self.after(150, self.campo_id.focus_set)
+
+    def _campo(self, texto: str, dica: str, valor: str, link: str = "") -> ctk.CTkEntry:
+        ctk.CTkLabel(self, text=texto, anchor="w", justify="left", wraplength=490,
+                     text_color=TEXTO, font=(FONTE_UI, 12)).pack(fill="x", padx=22, pady=(12, 0))
+        campo = ctk.CTkEntry(self, placeholder_text=dica, fg_color=FUNDO, border_color=BORDA,
+                             text_color=TEXTO, height=34, font=(FONTE_MONO, 12))
+        campo.pack(fill="x", padx=22, pady=(4, 0))
+        if valor:
+            campo.insert(0, valor)
+        if link:
+            ctk.CTkButton(self, text="Pegar a chave ↗", width=120, height=24, fg_color="transparent",
+                          hover_color=PAINEL_2, text_color=CIANO, font=(FONTE_UI, 12),
+                          command=lambda: webbrowser.open(link)).pack(anchor="w", padx=18)
+        return campo
 
     def _confirmar(self):
-        valor = rk.normalizar_steam_id(self.campo.get())
-        if not valor:
-            self.erro.configure(text="Não reconheci. Use os 17 dígitos, o link ou o nome do perfil.")
+        steam_id = rk.normalizar_steam_id(self.campo_id.get())
+        chave = self.campo_steam.get().strip()
+        if not steam_id:
+            self.erro.configure(text="Steam ID não reconhecido: use os 17 dígitos, o link ou o nome.")
             return
-        self.resultado = (valor, bool(self.lembrar.get()))
+        if not chave:
+            self.erro.configure(text="Falta a chave da API da Steam.")
+            return
+        campos = {"steam_id": steam_id, "steam_api_key": chave,
+                  "ggdeals_api_key": self.campo_gg.get().strip()}
+        self.resultado = (campos, bool(self.lembrar.get()))
         self.destroy()
 
-    def pedir(self) -> tuple[str, bool] | None:
+    def pedir(self) -> tuple[dict, bool] | None:
         self.after(100, self.grab_set)
         self.wait_window()
         return self.resultado

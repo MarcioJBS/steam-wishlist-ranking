@@ -3,9 +3,10 @@ Gera dist/SteamWishlistRanking.exe para mandar a outras pessoas.
 
     py empacotar.py
 
-- Embute no .exe as chaves que estão no seu config.json (Steam, GG.deals, ITAD).
-- NÃO leva o seu steam_id, o cache, o histórico de preços nem o CSV: o .exe é montado
-  numa pasta temporária só com o código. Cada pessoa informa o próprio Steam ID ao abrir.
+- O .exe NÃO leva chave nenhuma, nem o seu steam_id, cache, histórico de preços ou CSV:
+  ele é montado numa pasta temporária só com o código. Ao abrir, cada pessoa informa o
+  próprio Steam ID e as próprias chaves (Steam e GG.deals).
+- Antes de terminar, confere que nenhuma chave do seu config.json foi parar no .exe.
 - Precisa do PyInstaller:  py -m pip install pyinstaller
 """
 from __future__ import annotations
@@ -21,38 +22,32 @@ from pathlib import Path
 PASTA = Path(__file__).resolve().parent
 CODIGO = ("gui.py", "ranking.py", "tema.py", "filtros.py")
 NOME_EXE = "SteamWishlistRanking"
-CHAVES = ("steam_api_key", "ggdeals_api_key", "itad_api_key")
+CAMPOS_SECRETOS = ("steam_api_key", "ggdeals_api_key", "itad_api_key")
 
 
-def ler_chaves(config: Path) -> dict[str, str]:
+def segredos_do_config(config: Path) -> list[str]:
+    """Valores secretos do seu config.json, só para conferir que não vazaram para o .exe."""
+    if not config.exists():
+        return []
     dados = json.loads(config.read_text(encoding="utf-8"))
-    return {c: str(dados[c]).strip() for c in CHAVES if str(dados.get(c, "")).strip()}
+    return [str(dados[c]).strip() for c in CAMPOS_SECRETOS if str(dados.get(c, "")).strip()]
 
 
-def codigo_das_chaves(chaves: dict[str, str]) -> str:
-    linhas = [f"{nome.upper()} = {valor!r}" for nome, valor in chaves.items()]
-    return "# Criado por empacotar.py só na hora de montar o .exe. Não é versionado.\n" + "\n".join(linhas) + "\n"
-
-
-def conferir_codigo_limpo(pasta: Path, chaves: dict[str, str]) -> None:
-    """Garante que nenhuma chave está escrita nos .py comuns (só no módulo gerado)."""
-    for arquivo in CODIGO:
-        texto = (pasta / arquivo).read_text(encoding="utf-8")
-        for nome, valor in chaves.items():
-            if valor in texto:
-                raise SystemExit(f"Abortado: {arquivo} contém a {nome} escrita no código.")
+def conferir_sem_segredos(arquivo: Path, segredos: list[str]) -> None:
+    """Aborta se algum segredo aparece escrito no arquivo (código ou .exe)."""
+    conteudo = arquivo.read_bytes()
+    for valor in segredos:
+        if valor.encode("utf-8") in conteudo:
+            raise SystemExit(f"Abortado: {arquivo.name} contém uma chave do seu config.json.")
 
 
 def montar_exe(config: Path, destino: Path) -> Path:
-    chaves = ler_chaves(config)
-    if not chaves:
-        raise SystemExit("Nenhuma chave no config.json: o .exe ficaria sem Steam/GG.deals.")
+    segredos = segredos_do_config(config)
     with tempfile.TemporaryDirectory(prefix="empacotar_") as tmp:
         base = Path(tmp)
         for arquivo in CODIGO:
             shutil.copy2(PASTA / arquivo, base / arquivo)
-        conferir_codigo_limpo(base, chaves)
-        (base / "_chaves_embutidas.py").write_text(codigo_das_chaves(chaves), encoding="utf-8")
+            conferir_sem_segredos(base / arquivo, segredos)
 
         comando = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean",
                    "--onefile", "--windowed", "--name", NOME_EXE,
@@ -62,11 +57,12 @@ def montar_exe(config: Path, destino: Path) -> Path:
         subprocess.run(comando, cwd=base, check=True)
 
         exe = base / "dist" / f"{NOME_EXE}.exe"
+        conferir_sem_segredos(exe, segredos)
         destino.mkdir(exist_ok=True)
         pronto = destino / exe.name
         shutil.copy2(exe, pronto)
     print(f"\nPronto: {pronto}  ({pronto.stat().st_size / 1e6:.1f} MB)")
-    print(f"Chaves embutidas: {', '.join(chaves)}  (os valores não foram impressos)")
+    print(f"Conferido: nenhuma das {len(segredos)} chave(s) do seu config.json está no .exe.")
     return pronto
 
 

@@ -12,7 +12,7 @@ Quando falta uma parte (por exemplo, o HowLongToBeat não achou o jogo), a nota 
 ## Usar o programa pronto (Windows)
 
 1. Baixe o `SteamWishlistRanking.exe` na aba **Releases** deste repositório.
-2. Abra o arquivo e informe o seu Steam ID. A sua lista de desejos e os "Detalhes do jogo" do perfil precisam estar públicos.
+2. Abra o arquivo e preencha a janela: o seu Steam ID, a chave da API da Steam (obrigatória) e a chave do GG.deals (opcional, sem ela não aparece o menor preço histórico). As duas chaves são grátis e a janela tem um botão para pegar cada uma. A sua lista de desejos e os "Detalhes do jogo" do perfil precisam estar públicos.
 3. Aguarde a busca. Na primeira vez ela demora alguns minutos; depois fica rápida.
 
 Se o Windows avisar que o aplicativo não é reconhecido, clique em **Mais informações** e depois em **Executar assim mesmo**.
@@ -44,4 +44,5 @@ Na primeira vez demora alguns minutos, porque a loja da Steam limita o número d
 
 - **SteamID:** o número de 17 dígitos do seu perfil (aparece na URL do perfil, ou em sites como steamid.io). Também aceita o nome personalizado do perfil se você tiver a chave da Steam. A lista de desejos precisa estar pública: Perfil > Editar perfil > Configurações de privacidade > Detalhes do jogo: Público.
 - **Chave da API da Steam:** grátis em https://steamcommunity.com/dev/apikey (pede um domínio, pode colocar `localhost`).
+- **Chave do GG.deals:** grátis, em https://gg.deals/api/ (precisa de uma conta no site).
 - **Chave do IsThereAnyDeal:** grátis, registrando um app na sua conta do IsThereAnyDeal. As instruções estão em https://docs.isthereanydeal.com/ (seção de introdução). Sem ela o script roda, mas o desconto real vira só a promoção atual da Steam.
