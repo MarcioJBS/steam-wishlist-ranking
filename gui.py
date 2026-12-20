@@ -3,7 +3,6 @@ Janela do ranking da lista de desejos da Steam (customtkinter), estilo neon.
 
 Uso:
     python gui.py                     # usa config.json
-    python gui.py --demo              # dados de exemplo, sem internet nem chaves
     python gui.py --config outro.json
 
 Atalhos: F5 atualizar, F6 exportar CSV, Enter ou duplo clique abre o jogo na Steam,
@@ -36,7 +35,6 @@ BORDA = "#232c5e"
 TEXTO = "#d9e2ff"
 TEXTO_FRACO = "#7f8bbd"
 CIANO = "#22d3ee"
-CIANO_ESCURO = "#0e7f91"
 MAGENTA = "#ff2bd6"
 MAGENTA_ESCURO = "#b0179a"
 ROSA = "#ff6ad5"
@@ -100,11 +98,10 @@ def barra(valor: float | None, largura: int = 22) -> str:
 
 
 class App(ctk.CTk):
-    def __init__(self, cfg: dict, caminho_cfg: Path, demo: bool):
+    def __init__(self, cfg: dict, caminho_cfg: Path):
         super().__init__(fg_color=FUNDO)
         self.cfg = cfg
         self.caminho_cfg = caminho_cfg
-        self.demo = demo
         self.jogos_brutos: list[rk.Jogo] = []
         self.jogos: list[rk.Jogo] = []
         self.fila: queue.Queue = queue.Queue()
@@ -483,7 +480,7 @@ class App(ctk.CTk):
     def atualizar(self):
         if self.buscando:
             return
-        if not self.demo and not self.cfg["steam_id"]:
+        if not self.cfg["steam_id"]:
             self.trocar_conta()
             if not self.cfg["steam_id"]:
                 self._status("Informe seu Steam ID para começar (clique em 'Trocar conta')", ROSA)
@@ -496,13 +493,9 @@ class App(ctk.CTk):
     def _buscar(self):
         cache = None
         try:
-            if self.demo:
-                from demo import FonteDemo
-                fonte = FonteDemo(self.cfg)
-            else:
-                cache = rk.Cache(rk.PASTA / ".cache.json", self.cfg["usar_cache"],
-                                 self.cfg["cache_horas_validade"])
-                fonte = rk.Coletor(self.cfg, cache)
+            cache = rk.Cache(rk.PASTA / ".cache.json", self.cfg["usar_cache"],
+                             self.cfg["cache_horas_validade"])
+            fonte = rk.Coletor(self.cfg, cache)
             jogos = rk.coletar_jogos(
                 self.cfg, fonte, lambda n, t, nome: self.fila.put(("prog", n, t, nome)))
             self.fila.put(("ok", jogos))
@@ -527,8 +520,7 @@ class App(ctk.CTk):
                     self._fim_busca()
                     self._mostrar_fonte()
                     self.recalcular()
-                    self._status("Pronto. Dados de exemplo." if self.demo else "Pronto.",
-                                 VERDE)
+                    self._status("Pronto.", VERDE)
                 elif msg[0] == "erro":
                     self._fim_busca()
                     self._status("Erro: " + msg[1], ROSA)
@@ -688,8 +680,6 @@ class App(ctk.CTk):
     def salvar_ajustes(self):
         """Grava pesos, modo de horas, filtros e preço máximo no config.json.
         Roda sozinho ao fechar a janela."""
-        if self.demo:
-            return
         cfg = self._config_da_tela()
         try:
             dados = {}
@@ -767,14 +757,12 @@ class JanelaSteamId(ctk.CTkToplevel):
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Janela do ranking da lista de desejos.")
     ap.add_argument("--config", default=str(rk.PASTA / "config.json"))
-    ap.add_argument("--demo", action="store_true",
-                    help="dados de exemplo, sem internet nem chaves")
     args = ap.parse_args(argv)
 
     caminho = Path(args.config)
     cfg = rk.carregar_config(caminho)
     ctk.set_appearance_mode("dark")
-    App(cfg, caminho, args.demo).mainloop()
+    App(cfg, caminho).mainloop()
 
 
 if __name__ == "__main__":

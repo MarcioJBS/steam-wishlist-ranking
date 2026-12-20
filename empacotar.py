@@ -19,7 +19,7 @@ import tempfile
 from pathlib import Path
 
 PASTA = Path(__file__).resolve().parent
-CODIGO = ("gui.py", "ranking.py", "demo.py")
+CODIGO = ("gui.py", "ranking.py")
 NOME_EXE = "SteamWishlistRanking"
 CHAVES = ("steam_api_key", "ggdeals_api_key", "itad_api_key")
 

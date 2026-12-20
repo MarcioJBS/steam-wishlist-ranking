@@ -7,7 +7,7 @@ Junta quatro fontes:
   - Menor preço histórico: GG.deals (em reais, chave grátis), CheapShark (sem chave,
     estimado a partir do dólar) ou IsThereAnyDeal (opcional), mais um histórico
     local que o script grava a cada execução
-  - Avaliações: endpoint de reviews da Steam (appreviews)
+  - Avaliações: Steam (appreviews), com a página da loja e o SteamSpy como reserva
   - Horas de jogo: HowLongToBeat (biblioteca não oficial howlongtobeatpy)
 
 E dá uma nota de 0 a 100 por jogo, com pesos definidos no config.json.
@@ -15,7 +15,6 @@ E dá uma nota de 0 a 100 por jogo, com pesos definidos no config.json.
 Uso:
     python ranking.py                 # usa config.json
     python ranking.py --config outro.json
-    python ranking.py --demo          # roda com dados de exemplo, sem internet nem chaves
 """
 
 from __future__ import annotations
@@ -137,7 +136,6 @@ class Jogo:
     preco_atual: float | None = None
     preco_cheio: float | None = None
     desconto_pct: int | None = None
-    menor_preco_steam: float | None = None
     menor_preco_qualquer_loja: float | None = None
     menor_preco_local: float | None = None
     menor_preco: float | None = None  # o que entra na nota
@@ -313,7 +311,7 @@ class HistoricoLocal:
 # ---------------------------------------------------------------------------
 class Coletor:
     def __init__(self, cfg: dict, cache: Cache):
-        import requests  # importado aqui para o --demo rodar sem dependências
+        import requests  # importado só quando precisa de rede
         self.cfg = cfg
         self.cache = cache
         self.http = requests.Session()
@@ -868,7 +866,7 @@ def jogos_do_perfil(cfg: dict, fonte) -> list[tuple[str, int, list[str]]]:
 def coletar_jogos(cfg: dict, fonte, progresso=None) -> list[Jogo]:
     """Busca os dados de todos os jogos, sem calcular nota.
 
-    `fonte` é um Coletor ou um objeto falso com os mesmos métodos (modo demo).
+    `fonte` é um Coletor (ou um objeto com os mesmos métodos, como nos testes).
     `progresso(n, total, nome)` é chamado a cada jogo (opcional).
     """
     progresso = progresso or (lambda n, t, nome: None)
@@ -1071,8 +1069,6 @@ def main(argv=None):
 
     ap = argparse.ArgumentParser(description="Ranqueia sua lista de desejos da Steam.")
     ap.add_argument("--config", default=str(PASTA / "config.json"))
-    ap.add_argument("--demo", action="store_true",
-                    help="roda com dados de exemplo, sem internet nem chaves")
     ap.add_argument("--sem-cache", action="store_true", help="ignora o cache salvo")
     args = ap.parse_args(argv)
 
@@ -1080,28 +1076,23 @@ def main(argv=None):
     if args.sem_cache:
         cfg["usar_cache"] = False
 
-    if args.demo:
-        from demo import FonteDemo
-        fonte = FonteDemo(cfg)
-        cache = None
-    else:
-        if not cfg["steam_id"] and sys.stdin and sys.stdin.isatty():
-            digitado = normalizar_steam_id(input("Seu Steam ID (17 dígitos, link ou nome do perfil): "))
-            if digitado:
-                cfg["steam_id"] = digitado
-                salvar_steam_id(Path(args.config), digitado)
-        if not cfg["steam_id"]:
-            raise SystemExit("Falta o steam_id. Preencha no config.json ou na variável "
-                             "de ambiente STEAM_ID. Veja o README.")
-        nomes = {"itad": "IsThereAnyDeal", "ggdeals": "GG.deals",
-                 "cheapshark": "CheapShark (estimado a partir do dólar)",
-                 "local": "só o histórico local"}
-        cache = Cache(PASTA / ".cache.json", cfg["usar_cache"],
-                      cfg["cache_horas_validade"])
-        fonte = Coletor(cfg, cache)
-        print(f"Menor preço histórico: {nomes[fonte.fonte_escolhida()]}"
-              + (" + histórico local" if cfg["historico_local"]
-                 and fonte.fonte_escolhida() != "local" else ""))
+    if not cfg["steam_id"] and sys.stdin and sys.stdin.isatty():
+        digitado = normalizar_steam_id(input("Seu Steam ID (17 dígitos, link ou nome do perfil): "))
+        if digitado:
+            cfg["steam_id"] = digitado
+            salvar_steam_id(Path(args.config), digitado)
+    if not cfg["steam_id"]:
+        raise SystemExit("Falta o steam_id. Preencha no config.json ou na variável "
+                         "de ambiente STEAM_ID.")
+    nomes = {"itad": "IsThereAnyDeal", "ggdeals": "GG.deals",
+             "cheapshark": "CheapShark (estimado a partir do dólar)",
+             "local": "só o histórico local"}
+    cache = Cache(PASTA / ".cache.json", cfg["usar_cache"],
+                  cfg["cache_horas_validade"])
+    fonte = Coletor(cfg, cache)
+    print(f"Menor preço histórico: {nomes[fonte.fonte_escolhida()]}"
+          + (" + histórico local" if cfg["historico_local"]
+             and fonte.fonte_escolhida() != "local" else ""))
 
     try:
         jogos = montar_jogos(cfg, fonte)

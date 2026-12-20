@@ -1,6 +1,4 @@
 """Testes da nota de afinidade (perfil de gosto da conta)."""
-import math
-
 import pytest
 
 import ranking as rk
