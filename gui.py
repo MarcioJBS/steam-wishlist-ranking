@@ -141,6 +141,12 @@ class App(ctk.CTk):
                      font=(FONTE_MONO, 22, "bold")).pack(side="left")
         ctk.CTkLabel(topo, text="WISHLIST RANKING", text_color=MAGENTA,
                      font=(FONTE_MONO, 22, "bold")).pack(side="left")
+        self.btn_ordem = ctk.CTkButton(
+            topo, text="↺  Ordem original", width=150, height=30, corner_radius=6,
+            border_width=1, fg_color="transparent", border_color=CIANO, text_color=CIANO,
+            hover_color=PAINEL_2, text_color_disabled=TEXTO_FRACO, font=(FONTE_UI, 12, "bold"),
+            command=self.restaurar_ordem)
+        self.btn_ordem.pack(side="right", padx=(12, 0))
         self.lbl_resumo = ctk.CTkLabel(topo, text="", text_color=TEXTO_FRACO,
                                        font=(FONTE_MONO, 12))
         self.lbl_resumo.pack(side="right")
@@ -531,7 +537,14 @@ class App(ctk.CTk):
         sem_valor = [j for j in jogos if chave(j) is None]  # sempre no fim
         return com_valor + sem_valor
 
+    def restaurar_ordem(self):
+        """Volta a tabela à ordem padrão (pela nota). Só mexe na ordenação por coluna."""
+        self.ordem = None
+        self.recalcular()
+
     def _setas_cabecalho(self):
+        # o botão só vale enquanto há uma ordenação por coluna ligada
+        self.btn_ordem.configure(state="normal" if self.ordem else "disabled")
         for cid, titulo, _, _ in COLUNAS:
             seta = ""
             if self.ordem and self.ordem[0] == cid:
