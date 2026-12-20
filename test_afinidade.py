@@ -129,6 +129,7 @@ def test_tags_devolve_as_mais_votadas_em_ordem(tmp_path, monkeypatch):
     cfg["pausa_entre_requisicoes"] = 0
     coletor = rk.Coletor(cfg, rk.Cache(tmp_path / "c.json", False, 1))
     votos = {f"T{i}": i for i in range(1, 13)}  # T12 é a mais votada
+    monkeypatch.setattr(coletor, "_tags_da_loja", lambda appid: None)
     monkeypatch.setattr(coletor, "_get", lambda *a, **k: {"positive": 1, "negative": 1, "tags": votos})
 
     tags = coletor.tags(1)
@@ -146,6 +147,43 @@ def test_tags_sem_resposta_do_steamspy_devolve_lista_vazia(tmp_path, monkeypatch
     def cai(*a, **k):
         raise OSError("sem rede")
 
+    monkeypatch.setattr(coletor, "_tags_da_loja", lambda appid: None)
     monkeypatch.setattr(coletor, "_get", cai)
 
     assert coletor.tags(1) == []
+
+
+def test_tags_preferem_a_pagina_da_loja_e_nao_chamam_o_steamspy(tmp_path, monkeypatch):
+    cfg = rk.carregar_config(tmp_path / "x.json")
+    cfg["historico_local"] = False
+    coletor = rk.Coletor(cfg, rk.Cache(tmp_path / "c.json", False, 1))
+    monkeypatch.setattr(coletor, "_tags_da_loja", lambda appid: ["Open World", "RPG"])
+
+    def nao_deve_chamar(*a, **k):
+        raise AssertionError("SteamSpy chamado sem necessidade")
+
+    monkeypatch.setattr(coletor, "_get", nao_deve_chamar)
+
+    assert coletor.tags(1) == ["tag:Open World", "tag:RPG"]
+
+
+def test_tags_da_loja_vazia_cai_no_steamspy(tmp_path, monkeypatch):
+    cfg = rk.carregar_config(tmp_path / "x.json")
+    cfg["historico_local"] = False
+    cfg["pausa_entre_requisicoes"] = 0
+    coletor = rk.Coletor(cfg, rk.Cache(tmp_path / "c.json", False, 1))
+    monkeypatch.setattr(coletor, "_tags_da_loja", lambda appid: [])
+    monkeypatch.setattr(coletor, "_get", lambda *a, **k: {"tags": {"Co-op": 9, "Indie": 3}})
+
+    assert coletor.tags(1) == ["tag:Co-op", "tag:Indie"]
+
+
+def test_extrair_tags_da_pagina_le_os_nomes_na_ordem():
+    html = 'x InitAppTagModal( 3321460, [{"tagid":1,"name":"Open World","count":5},{"tagid":2,"name":"RPG","count":3}], [] ); y'
+
+    assert rk.extrair_tags_da_pagina(html) == ["Open World", "RPG"]
+
+
+def test_extrair_tags_da_pagina_sem_bloco_ou_json_quebrado():
+    assert rk.extrair_tags_da_pagina("<html>sem tags</html>") == []
+    assert rk.extrair_tags_da_pagina("InitAppTagModal( 1, [{quebrado], [] )") == []

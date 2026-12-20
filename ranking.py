@@ -63,6 +63,9 @@ FONTES_HISTORICO = ("auto", "ggdeals", "cheapshark", "itad", "local")
 
 # Categorias da loja que dizem algo sobre o gosto (1 multi, 2 solo, 9 co-op, ...)
 CATEGORIAS_UTEIS = {1, 2, 9, 36, 38, 49}
+# Cookies para a página da loja abrir sem a tela de idade e com os nomes em inglês
+COOKIES_LOJA = {"birthtime": "631152001", "mature_content": "1",
+                "wants_mature_content": "1", "Steam_Language": "english"}
 TAGS_POR_JOGO = 8  # as tags mais votadas de cada jogo entram na comparação
 MIN_MINUTOS_PERFIL = 30  # jogos com menos de 30 min não contam como "jogado"
 
@@ -297,12 +300,16 @@ class Coletor:
         self.historico = HistoricoLocal(PASTA / "historico_precos.json",
                                         bool(cfg["historico_local"]))
 
+    def _esperar_loja(self):
+        """A loja da Steam limita ~200 requisições a cada 5 minutos."""
+        espera = self.pausa - (time.time() - self._ultima)
+        if espera > 0:
+            time.sleep(espera)
+        self._ultima = time.time()
+
     def _get(self, url, params=None, loja=False):
-        if loja:  # a loja da Steam limita ~200 requisições a cada 5 minutos
-            espera = self.pausa - (time.time() - self._ultima)
-            if espera > 0:
-                time.sleep(espera)
-            self._ultima = time.time()
+        if loja:
+            self._esperar_loja()
         for tentativa in range(3):
             r = self.http.get(url, params=params, timeout=30)
             if r.status_code == 429:
@@ -419,11 +426,31 @@ class Coletor:
         self.cache.guardar(chave, res)
         return res
 
+    def _tags_da_loja(self, appid: int) -> list[str] | None:
+        """Tags da página do jogo na loja, em inglês e na ordem de votos.
+        None se a página não respondeu (aí vale o SteamSpy)."""
+        chave = f"tagsloja:{appid}"
+        em_cache = self.cache.pegar(chave)
+        if em_cache is not None:
+            return em_cache
+        try:
+            self._esperar_loja()
+            r = self.http.get(f"{STEAM_STORE}/app/{appid}/", cookies=COOKIES_LOJA, timeout=30)
+            r.raise_for_status()
+        except Exception:  # sem rede, 429, etc.
+            return None
+        nomes = extrair_tags_da_pagina(r.text)
+        self.cache.guardar(chave, nomes)
+        return nomes
+
     def tags(self, appid: int) -> list[str]:
-        """As etiquetas mais votadas pela comunidade ("tag:Roguelike", ...)."""
-        votos = self.steamspy(appid).get("tags") or {}
-        melhores = sorted(votos, key=lambda t: -votos[t])[:TAGS_POR_JOGO]
-        return [f"tag:{t}" for t in melhores]
+        """As etiquetas mais votadas pela comunidade ("tag:Roguelike", ...).
+        Vêm da página da loja; se ela não responder ou vier sem tags, do SteamSpy."""
+        nomes = self._tags_da_loja(appid)
+        if not nomes:
+            votos = self.steamspy(appid).get("tags") or {}
+            nomes = sorted(votos, key=lambda t: -votos[t])
+        return [f"tag:{n}" for n in nomes[:TAGS_POR_JOGO]]
 
     # --- IsThereAnyDeal ----------------------------------------------------
     def precos_historicos(self, appids: list[int]) -> dict[int, dict]:
@@ -688,6 +715,17 @@ def calcular_notas(jogo: Jogo, cfg: dict) -> None:
 # ---------------------------------------------------------------------------
 # Afinidade: quanto o jogo se parece com o que a conta mais joga
 # ---------------------------------------------------------------------------
+def extrair_tags_da_pagina(html: str) -> list[str]:
+    """Lê as tags populares embutidas na página da loja (InitAppTagModal)."""
+    achado = re.search(r"InitAppTagModal\(\s*\d+,\s*(\[.*?\])\s*,", html, re.S)
+    if not achado:
+        return []
+    try:
+        return [str(t["name"]) for t in json.loads(achado.group(1)) if t.get("name")]
+    except (ValueError, KeyError, TypeError):
+        return []
+
+
 def tokens_do_jogo(det: dict) -> list[str]:
     """Gêneros e algumas categorias da loja, como etiquetas ("gen:1", "cat:2")."""
     tokens = [f"gen:{g['id']}" for g in det.get("genres") or [] if g.get("id")]
