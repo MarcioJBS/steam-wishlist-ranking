@@ -14,7 +14,6 @@ from __future__ import annotations
 import argparse
 import json
 import queue
-import sys
 import threading
 import tkinter as tk
 import webbrowser
@@ -24,30 +23,11 @@ from tkinter import ttk, filedialog
 import customtkinter as ctk
 
 import ranking as rk
+from filtros import PainelFiltros
+from tema import (BORDA, CIANO, FONTE_MONO, FONTE_UI, FUNDO, MAGENTA, MAGENTA_ESCURO, PAINEL,
+                  PAINEL_2, ROSA, TEXTO, TEXTO_FRACO, VERDE)
 
-# ---------------------------------------------------------------------------
-# Paleta (synthwave: azul-marinho escuro, ciano e magenta neon)
-# ---------------------------------------------------------------------------
-FUNDO = "#0a0e24"
-PAINEL = "#111735"
-PAINEL_2 = "#161e45"
-BORDA = "#232c5e"
-TEXTO = "#d9e2ff"
-TEXTO_FRACO = "#7f8bbd"
-CIANO = "#22d3ee"
-MAGENTA = "#ff2bd6"
-MAGENTA_ESCURO = "#b0179a"
-ROSA = "#ff6ad5"
-VERDE = "#5cf58b"
-
-if sys.platform.startswith("win"):
-    FONTE_UI, FONTE_MONO = "Segoe UI", "Consolas"
-elif sys.platform == "darwin":
-    FONTE_UI, FONTE_MONO = "Helvetica Neue", "Menlo"
-else:
-    FONTE_UI, FONTE_MONO = "DejaVu Sans", "DejaVu Sans Mono"
-
-NOMES_MODO = {"historia": "História", "historia_extras": "+ Extras", "completar": "Platinar"}
+NOMES_MODO = rk.NOMES_MODO
 MODO_POR_NOME = {v: k for k, v in NOMES_MODO.items()}
 DESCRICAO_MODO = {
     "historia": "Só a campanha principal, sem missões secundárias.",
@@ -56,11 +36,14 @@ DESCRICAO_MODO = {
 }
 
 # O que a janela grava sozinha no config.json ao fechar
-AJUSTES_SALVOS = ("pesos", "modo_horas", "custo_hora_referencia", "preco_maximo",
-                  "mostrar_jogos", "mostrar_dlcs")
+AJUSTES_SALVOS = ("pesos", "modo_horas", "preco_maximo", "mostrar_jogos", "mostrar_dlcs",
+                  "idiomas_filtro", "generos_filtro")
 
 LARGURA_LATERAL_MIN = 230  # px, mínimo do painel lateral ao arrastar a divisória
-ALTURA_DETALHE_MIN = 150  # px, mínimo do painel de detalhes ao arrastar a divisória
+LIMITE_LINHA = 58   # caracteres de cada linha ao lado das barras
+LIMITE_AVISOS = 80  # caracteres dos avisos, na linha do título
+FONTE_DETALHE = 11  # pontos, nas barras e no texto ao lado
+ALTURA_DETALHE_MIN = 175  # px, mínimo do painel de detalhes ao arrastar a divisória
 
 # Como ordenar ao clicar no título de cada coluna (None = sem valor, vai para o fim)
 CHAVES_ORDEM = {
@@ -89,12 +72,24 @@ COLUNAS = [  # id, título, largura, alinhamento
 ]
 
 
-def barra(valor: float | None, largura: int = 22) -> str:
-    """Barra no estilo htop: [|||||||      ]"""
+def _cortar(texto: str, limite: int) -> str:
+    return texto if len(texto) <= limite else texto[:limite - 1].rstrip() + "…"
+
+
+def barra(valor: float | None, largura: int = 22, numero: str | None = None) -> str:
+    """Barra no estilo htop: [|||||||      ] 75. `numero` troca o valor escrito (ex.: em R$)."""
     if valor is None:
-        return "[" + " " * largura + "]  -- "
+        return "[" + " " * largura + "]" + "--".rjust(6)
     cheio = round(max(0.0, min(1.0, valor)) * largura)
-    return "[" + "|" * cheio + " " * (largura - cheio) + f"] {valor * 100:3.0f}"
+    escrito = numero if numero is not None else f"{valor * 100:.0f}"
+    return "[" + "|" * cheio + " " * (largura - cheio) + "]" + escrito.rjust(6)
+
+
+def reais_por_hora(custo: float | None) -> str | None:
+    """Preço dividido pelas horas, só o número ("0,37"); None se não dá para calcular."""
+    if custo is None:
+        return None
+    return (f"{custo:.0f}" if custo >= 100 else f"{custo:.2f}").replace(".", ",")
 
 
 class App(ctk.CTk):
@@ -207,11 +202,12 @@ class App(ctk.CTk):
                      font=(FONTE_MONO, 12, "bold")).pack(fill="x", padx=14, pady=(14, 4))
 
     def _montar_lateral(self):
-        lat = ctk.CTkFrame(self, fg_color=PAINEL, corner_radius=8, width=270,
-                           border_color=BORDA, border_width=1)
+        # Rola quando a janela é baixa ou quando a aba de filtros está aberta
+        lat = ctk.CTkScrollableFrame(self, fg_color=PAINEL, corner_radius=8, width=250, height=200,
+                                     border_color=BORDA, border_width=1,
+                                     scrollbar_button_color=BORDA,
+                                     scrollbar_button_hover_color=MAGENTA_ESCURO)
         lat.grid(row=1, column=0, sticky="nsw", padx=(16, 0), pady=8)
-        lat.grid_propagate(False)
-        lat.pack_propagate(False)
         self.lateral = lat
         self._divisoria(self, "v", 1, 1, self._arrastar_lateral)
 
@@ -237,26 +233,8 @@ class App(ctk.CTk):
         self.seg_modo.pack(fill="x", padx=14, pady=(2, 4))
         self.lbl_modo = self._legenda(lat, DESCRICAO_MODO[self.cfg["modo_horas"]], cor=CIANO)
 
-        self.slider_ref = self._slider(lat, "R$/hora que vale 50 pontos", 0.5, 15, 29,
-                                       float(self.cfg["custo_hora_referencia"]),
-                                       lambda v: f"R$ {v:.2f}".replace(".", ","))
-        self._legenda(lat, "Hora de jogo mais barata que isso sobe a nota; mais cara, desce.")
-
-        self._titulo_secao(lat, "▍ FILTRO")
-        self._montar_botoes_tipo(lat)
-        linha = ctk.CTkFrame(lat, fg_color="transparent")
-        linha.pack(fill="x", padx=14)
-        ctk.CTkLabel(linha, text="Preço Máximo", text_color=TEXTO,
-                     font=(FONTE_UI, 12)).pack(side="left")
-        self.ent_preco = ctk.CTkEntry(linha, width=110, fg_color=FUNDO, border_color=BORDA,
-                                      text_color=CIANO, font=(FONTE_MONO, 12),
-                                      placeholder_text="Sem limite", justify="right")
-        if self.cfg["preco_maximo"]:
-            self.ent_preco.insert(0, str(self.cfg["preco_maximo"]))
-        self.ent_preco.pack(side="right")
-        self.ent_preco.bind("<Return>", lambda _: self.recalcular())
-        self.ent_preco.bind("<FocusOut>", lambda _: self.recalcular())
-        self._legenda(lat, "Esconde os jogos acima desse valor, em R$. Vazio mostra todos.")
+        self.filtros = PainelFiltros(lat, self.cfg, self.recalcular)
+        self.filtros.pack(fill="x")
 
     def _legenda(self, pai, texto, cor=TEXTO_FRACO):
         """Texto pequeno de explicação; quebra de linha acompanha a largura do painel."""
@@ -269,35 +247,6 @@ class App(ctk.CTk):
 
     def _mudou_modo(self, nome):
         self.lbl_modo.configure(text=DESCRICAO_MODO[MODO_POR_NOME.get(nome, "historia")])
-        self.recalcular()
-
-    def _montar_botoes_tipo(self, pai):
-        """Dois botões que ligam/desligam: Jogo e DLC."""
-        self.mostrar = {"jogos": bool(self.cfg["mostrar_jogos"]),
-                        "dlcs": bool(self.cfg["mostrar_dlcs"])}
-        self.botoes_tipo = {}
-        linha = ctk.CTkFrame(pai, fg_color="transparent")
-        linha.pack(fill="x", padx=14, pady=(0, 8))
-        linha.grid_columnconfigure((0, 1), weight=1, uniform="tipo")
-        for coluna, (chave, rotulo) in enumerate((("jogos", "Jogo"), ("dlcs", "DLC"))):
-            b = ctk.CTkButton(linha, text=rotulo, height=30, corner_radius=6, border_width=1,
-                              font=(FONTE_UI, 12, "bold"),
-                              command=lambda k=chave: self._alternar_tipo(k))
-            b.grid(row=0, column=coluna, sticky="ew", padx=(0, 4) if coluna == 0 else (4, 0))
-            self.botoes_tipo[chave] = b
-            self._pintar_botao_tipo(chave)
-
-    def _pintar_botao_tipo(self, chave):
-        ligado = self.mostrar[chave]
-        self.botoes_tipo[chave].configure(
-            fg_color=MAGENTA if ligado else "transparent",
-            hover_color=ROSA if ligado else PAINEL_2,
-            border_color=MAGENTA if ligado else BORDA,
-            text_color=FUNDO if ligado else TEXTO_FRACO)
-
-    def _alternar_tipo(self, chave):
-        self.mostrar[chave] = not self.mostrar[chave]
-        self._pintar_botao_tipo(chave)
         self.recalcular()
 
     def _slider(self, pai, rotulo, de, ate, passos, valor, fmt, apos=None):
@@ -369,26 +318,32 @@ class App(ctk.CTk):
 
         # Painel de detalhe do jogo selecionado
         det = ctk.CTkFrame(centro, fg_color=PAINEL, corner_radius=8, border_color=BORDA,
-                           border_width=1, height=170)
+                           border_width=1, height=ALTURA_DETALHE_MIN)
         det.grid(row=2, column=0, sticky="ew")
         det.grid_propagate(False)
         self.detalhe = det
         self._divisoria(centro, "h", 1, 0, self._arrastar_detalhe)
         det.grid_columnconfigure(1, weight=1)
-        self.lbl_det_nome = ctk.CTkLabel(det, text="Selecione um jogo", anchor="w",
+        topo = ctk.CTkFrame(det, fg_color="transparent")
+        topo.grid(row=0, column=0, columnspan=2, sticky="ew", padx=14, pady=(10, 4))
+        self.lbl_det_nome = ctk.CTkLabel(topo, text="Selecione um jogo", anchor="w",
                                          text_color=MAGENTA, font=(FONTE_UI, 17, "bold"))
-        self.lbl_det_nome.grid(row=0, column=0, columnspan=2, sticky="w", padx=14,
-                               pady=(10, 4))
+        self.lbl_det_nome.pack(side="left")
+        self.lbl_det_avisos = ctk.CTkLabel(topo, text="", anchor="e", text_color=TEXTO_FRACO,
+                                           font=(FONTE_UI, 11))
+        self.lbl_det_avisos.pack(side="right")
         self.txt_barras = tk.Text(det, bg=PAINEL, fg=TEXTO, bd=0, highlightthickness=0,
-                                  font=(FONTE_MONO, 11), height=4, width=46,
+                                  font=(FONTE_MONO, FONTE_DETALHE), height=5, width=42,
                                   cursor="arrow")
         self.txt_barras.grid(row=1, column=0, sticky="nw", padx=14)
         for tag, cor in (("rot", TEXTO), ("pipe", CIANO), ("pipe_m", MAGENTA),
                          ("pipe_v", VERDE), ("num", TEXTO), ("col", TEXTO_FRACO)):
             self.txt_barras.tag_configure(tag, foreground=cor)
-        self.lbl_det_info = ctk.CTkLabel(det, text="", anchor="nw", justify="left",
-                                         text_color=TEXTO, font=(FONTE_MONO, 12),
-                                         wraplength=520)
+        # tk.Label (e não CTkLabel) para usar a mesma fonte, em pontos, do quadro das barras:
+        # assim cada linha cai na altura da sua barra.
+        self.lbl_det_info = tk.Label(det, text="", anchor="nw", justify="left", bg=PAINEL,
+                                     fg=TEXTO, font=(FONTE_MONO, FONTE_DETALHE), wraplength=0, bd=0,
+                                     padx=0, pady=0)
         self.lbl_det_info.grid(row=1, column=1, sticky="nw", padx=(10, 14))
 
     def _montar_rodape(self):
@@ -448,14 +403,7 @@ class App(ctk.CTk):
         cfg = dict(self.cfg)
         cfg["pesos"] = {k: round(s.get(), 2) for k, s in self.sliders.items()}
         cfg["modo_horas"] = MODO_POR_NOME.get(self.seg_modo.get(), "historia")
-        cfg["custo_hora_referencia"] = round(self.slider_ref.get(), 2)
-        cfg["mostrar_jogos"] = self.mostrar["jogos"]
-        cfg["mostrar_dlcs"] = self.mostrar["dlcs"]
-        texto = self.ent_preco.get().strip().replace("R$", "").replace(",", ".")
-        try:
-            cfg["preco_maximo"] = float(texto) if texto else 0
-        except ValueError:
-            cfg["preco_maximo"] = 0
+        cfg.update(self.filtros.valores())
         return cfg
 
     def trocar_conta(self):
@@ -517,6 +465,7 @@ class App(ctk.CTk):
                     self._status(f"[{n}/{t}] {nome}" if n else f"{t} jogos na lista...")
                 elif msg[0] == "ok":
                     self.jogos_brutos = msg[1]
+                    self.filtros.definir_generos(self.jogos_brutos)
                     self._fim_busca()
                     self._mostrar_fonte()
                     self.recalcular()
@@ -627,13 +576,15 @@ class App(ctk.CTk):
         t = self.txt_barras
         t.configure(state="normal")
         t.delete("1.0", "end")
-        for rotulo, valor, tag in (("Desconto ", j.nota_desconto, "pipe"),
-                                   ("Avaliação", j.nota_qualidade, "pipe_m"),
-                                   ("R$/hora  ", j.nota_custo_hora, "pipe_v"),
-                                   ("Afinidade", j.nota_afinidade, "pipe"),
-                                   ("NOTA     ", None if j.nota_final is None
-                                    else j.nota_final / 100, "pipe_m")):
-            b = barra(valor)
+        for rotulo, valor, tag, numero in (
+                ("Desconto ", j.nota_desconto, "pipe", None),
+                ("Avaliação", j.nota_qualidade, "pipe_m", None),
+                # a barra é a nota do custo por hora; o número escrito é o próprio R$/hora
+                ("R$/hora  ", j.nota_custo_hora, "pipe_v", reais_por_hora(j.custo_por_hora)),
+                ("Afinidade", j.nota_afinidade, "pipe", None),
+                ("NOTA     ", None if j.nota_final is None else j.nota_final / 100,
+                 "pipe_m", None)):
+            b = barra(valor, numero=numero)
             fecha = b.index("]")
             t.insert("end", rotulo + " ", "rot")
             t.insert("end", "[", "col")
@@ -641,25 +592,46 @@ class App(ctk.CTk):
             t.insert("end", b[fecha:] + "\n", "num")
         t.configure(state="disabled")
 
-        linhas = []
+        self.lbl_det_info.configure(text="\n".join(self._linhas_detalhe(j)))
+        self.lbl_det_avisos.configure(
+            text=_cortar("⚠ " + " · ".join(j.avisos), LIMITE_AVISOS) if j.avisos else "")
+
+    def _linhas_detalhe(self, j) -> list[str]:
+        """Sempre 5 linhas, uma por barra (Desconto, Avaliação, R$/hora, Afinidade, Nota), cada
+        uma numa linha só: o que falta vira "—" e o que é longo é cortado com "…", para o
+        painel ter o mesmo desenho em todos os jogos."""
         if j.preco_cheio:
-            linhas.append(f"Preço cheio {rk.brl(j.preco_cheio)}  ·  atual "
-                          f"{rk.brl(j.preco_atual)}")
+            preco = f"Preço {rk.brl(j.preco_cheio)} → {rk.brl(j.preco_atual)}"
+        else:
+            preco = f"Preço {rk.brl(j.preco_atual)}" if j.preco_atual else "Preço: —"
         if j.menor_preco:
-            linhas.append(f"Menor preço: {rk.brl(j.menor_preco)}  ·  {j.menor_fonte}")
-        if j.menor_preco_local and j.menor_fonte != "histórico local":
-            linhas.append(f"Menor que o script já viu na Steam: {rk.brl(j.menor_preco_local)}")
+            preco += f" · menor {rk.brl(j.menor_preco)} ({j.menor_fonte})"
+        elif j.menor_preco_local:
+            preco += f" · menor já visto {rk.brl(j.menor_preco_local)}"
+        else:
+            preco += " · menor: —"
         if j.analises_total:
-            linhas.append(f"{j.analises_total:,} análises".replace(",", ".") +
-                          (f"  ·  {j.resumo_analises}" if j.resumo_analises else ""))
-        if j.horas_por_modo:
-            linhas.append("Horas: " + "  ".join(
-                f"{NOMES_MODO[m]} {rk.num(h)}" for m, h in j.horas_por_modo.items()))
-        if j.parecido_com:
-            linhas.append("Parecido com o que você joga: " + ", ".join(j.parecido_com))
-        if j.avisos:
-            linhas.append("⚠ " + " · ".join(j.avisos))
-        self.lbl_det_info.configure(text="\n".join(linhas))
+            pct = 100 * j.analises_positivas / j.analises_total
+            aval = (f"{j.resumo_analises} ({j.analises_total:,})".replace(",", ".")
+                    + f" · {pct:.0f}% positivas")
+        else:
+            aval = "Análises: —"
+        horas = "Horas: " + "  ".join(
+            f"{nome} {rk.num(j.horas_por_modo[m]) if j.horas_por_modo.get(m) else '—'}"
+            for m, nome in NOMES_MODO.items())
+        prefixo, nomes = "Parecido com o que você joga: ", list(j.parecido_com)
+        while len(nomes) > 1 and len(prefixo + ", ".join(nomes)) > LIMITE_LINHA:
+            nomes.pop()  # tira nomes do fim até caber (o primeiro fica, cortado se for longo)
+        parecido = prefixo + (", ".join(nomes) if nomes else "—")
+        return [_cortar(t, LIMITE_LINHA) for t in
+                (preco, aval, horas, parecido, self._linha_nota(j))]
+
+    def _linha_nota(self, j) -> str:
+        if j.nota_final is None:
+            return "Nota: —"
+        com_nota = [x for x in self.jogos if x.nota_final is not None]
+        posicao = 1 + sum(1 for x in com_nota if x.nota_final > j.nota_final)
+        return f"Nota {j.nota_final:.0f} de 100 · {posicao}º de {len(com_nota)}"
 
     # ---------------------------------------------------------------- ações
     def abrir_steam(self):

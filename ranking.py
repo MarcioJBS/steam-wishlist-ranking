@@ -55,6 +55,7 @@ STEAM_STORE = "https://store.steampowered.com"
 ITAD_API = "https://api.isthereanydeal.com"
 ITAD_SHOP_STEAM = 61  # id da loja Steam no IsThereAnyDeal
 GGDEALS_API = "https://api.gg.deals/v1"
+NOMES_MODO = {"historia": "História", "historia_extras": "+ Extras", "completar": "Platinar"}
 STEAMSPY_API = "https://steamspy.com/api.php"  # avaliações, quando a Steam bloqueia as dela
 CHEAPSHARK_API = "https://www.cheapshark.com/api/1.0"
 CHEAPSHARK_LOJA_STEAM = "1"
@@ -117,6 +118,9 @@ CONFIG_PADRAO = {
     # Quais tipos aparecem na lista (a janela tem um botão para cada)
     "mostrar_jogos": True,
     "mostrar_dlcs": True,
+    # Filtros da aba "Filtros": lista vazia = não filtra. Idiomas: "pt-br", "en".
+    "idiomas_filtro": [],
+    "generos_filtro": [],
     "pausa_entre_requisicoes": 1.2,
     "arquivo_csv": "ranking.csv",
     "usar_cache": True,
@@ -151,6 +155,8 @@ class Jogo:
     nota_qualidade: float | None = None
     nota_custo_hora: float | None = None
     tokens: list[str] = field(default_factory=list)  # gêneros/categorias da loja
+    generos: list[str] = field(default_factory=list)  # nomes dos gêneros, como a loja mostra
+    idiomas: list[str] = field(default_factory=list)  # "pt-br" e/ou "en", se o jogo tem
     afinidade_bruta: float | None = None  # 0 a 1, parecido com o que a conta joga
     nota_afinidade: float | None = None
     parecido_com: list[str] = field(default_factory=list)
@@ -378,7 +384,7 @@ class Coletor:
     def detalhes(self, appid: int) -> dict | None:
         chave = f"det:{appid}:{self.cfg['pais']}"
         em_cache = self.cache.pegar(chave)
-        if em_cache is not None and "tokens" in em_cache:
+        if em_cache is not None and "idiomas" in em_cache:
             return em_cache
         dados = self._get(f"{STEAM_STORE}/api/appdetails",
                           {"appids": appid, "cc": self.cfg["pais"].lower(), "l": "brazilian"},
@@ -387,9 +393,11 @@ class Coletor:
         res = bloco.get("data") if bloco.get("success") else None
         if res:
             tokens = tokens_do_jogo(res)
+            generos = [g["description"] for g in res.get("genres") or [] if g.get("description")]
+            idiomas = idiomas_do_jogo(res.get("supported_languages") or "")
             res = {k: res.get(k) for k in ("name", "is_free", "price_overview", "type",
                                             "release_date")}
-            res["tokens"] = tokens
+            res["tokens"], res["generos"], res["idiomas"] = tokens, generos, idiomas
         self.cache.guardar(chave, res)
         return res
 
@@ -405,7 +413,11 @@ class Coletor:
         return [(int(g["appid"]), int(g.get("playtime_forever", 0))) for g in jogos]
 
     def analises(self, appid: int) -> dict:
-        chave = f"rev:{appid}"
+        """{"total_positive", "total_reviews"} de todos os idiomas, como a Steam mostra.
+
+        Ordem: API da Steam; SteamSpy (também soma todos os idiomas); página da loja, que
+        só conta o idioma da página, mas cobre DLC e jogos novos que o SteamSpy não tem."""
+        chave = f"rev2:{appid}"
         em_cache = self.cache.pegar(chave)
         if em_cache is not None:
             return em_cache
@@ -420,18 +432,15 @@ class Coletor:
             except ValueError:  # a Steam devolveu HTML em vez de JSON
                 self._analises_bloqueadas = True
                 print("  (a Steam bloqueou as avaliações; usando o SteamSpy)", flush=True)
-        pagina = (self._dados_da_loja(appid) or {}).get("avaliacoes")
-        if pagina:  # funciona até para DLC e jogos novos, que o SteamSpy não tem
-            res = {"total_positive": pagina[0], "total_reviews": pagina[1],
-                   "review_score_desc": "fonte: página da loja"}
-            self.cache.guardar(chave, res)
-            return res
         spy = self.steamspy(appid)
         total = spy.get("positive", 0) + spy.get("negative", 0)
-        if not total:
-            return {}
-        res = {"total_positive": spy["positive"], "total_reviews": total,
-               "review_score_desc": "fonte: SteamSpy"}
+        if total:
+            res = {"total_positive": spy["positive"], "total_reviews": total}
+        else:
+            pagina = (self._dados_da_loja(appid) or {}).get("avaliacoes")
+            if not pagina:
+                return {}
+            res = {"total_positive": pagina[0], "total_reviews": pagina[1]}
         self.cache.guardar(chave, res)
         return res
 
@@ -669,22 +678,15 @@ def escolher_hltb(resultados, cfg) -> tuple[dict, str]:
         h = getattr(melhor, campo, None)
         if h:
             horas[modo] = float(h)
-    if not horas and getattr(melhor, "all_styles", None):
-        horas["historia"] = float(melhor.all_styles)
     if not horas:
         return {}, f"HowLongToBeat sem tempo ({melhor.game_name})"
     return horas, f"HLTB {melhor.game_name}"
 
 
-def horas_do_modo(horas: dict, modo: str) -> tuple[float | None, str]:
-    """Pega as horas do modo pedido; se faltar, usa o modo mais próximo."""
-    ordem = {"historia": ["historia", "historia_extras", "completar"],
-             "historia_extras": ["historia_extras", "historia", "completar"],
-             "completar": ["completar", "historia_extras", "historia"]}[modo]
-    for m in ordem:
-        if horas.get(m):
-            return horas[m], ("" if m == modo else f"usou {m}")
-    return None, ""
+def horas_do_modo(horas: dict, modo: str) -> float | None:
+    """Horas do modo pedido. Se o HowLongToBeat não tem esse modo, devolve None: nunca
+    troca por outro, para não mexer no custo por hora sem avisar."""
+    return horas.get(modo) or None
 
 
 # ---------------------------------------------------------------------------
@@ -765,6 +767,26 @@ def extrair_avaliacoes_da_pagina(html: str) -> tuple[int, int] | None:
     return (round(total * int(achado.group(1)) / 100), total) if total else None
 
 
+def rotulo_analises(positivas: int, total: int) -> str:
+    """Resumo das análises no estilo da Steam ("Muito positivas"), pelas mesmas faixas dela."""
+    if total < 10:
+        return "Poucas análises" if total else "Sem análises"
+    pct = 100 * positivas / total
+    if pct >= 80:
+        if pct >= 95 and total >= 500:
+            return "Extremamente positivas"
+        return "Muito positivas" if total >= 50 else "Positivas"
+    if pct >= 70:
+        return "Majoritariamente positivas"
+    if pct >= 40:
+        return "Mistas"
+    if pct >= 20:
+        return "Majoritariamente negativas"
+    if total >= 500:
+        return "Extremamente negativas"
+    return "Muito negativas" if total >= 50 else "Negativas"
+
+
 def etiquetas_do_jogo(tokens_loja: list[str], tags: list[str]) -> list[str]:
     """Junta gêneros/categorias da loja e tags da comunidade numa lista só, sem repetir."""
     nomes = []
@@ -774,6 +796,19 @@ def etiquetas_do_jogo(tokens_loja: list[str], tags: list[str]) -> list[str]:
         if ident in tabela:
             nomes.append(f"tag:{tabela[ident]}")
     return list(dict.fromkeys(nomes + tags))
+
+
+def idiomas_do_jogo(texto: str) -> list[str]:
+    """Lê "Inglês<strong>*</strong>, Português (Brasil)<br>..." e devolve ["en", "pt-br"]
+    (só os que o programa filtra). Entende os nomes em português e em inglês."""
+    nomes = re.sub(r"<[^>]+>|\*", "", texto.split("<br>")[0]).split(",")  # sem tags e sem o "*" do áudio
+    achados = []
+    for nome in (n.strip().lower() for n in nomes):
+        if nome in ("inglês", "ingles", "english"):
+            achados.append("en")
+        elif ("portugu" in nome) and ("brasil" in nome or "brazil" in nome):
+            achados.append("pt-br")
+    return achados
 
 
 def tokens_do_jogo(det: dict) -> list[str]:
@@ -885,6 +920,8 @@ def coletar_jogos(cfg: dict, fonte, progresso=None) -> list[Jogo]:
             continue
         j.nome = det.get("name") or f"(app {appid})"
         j.tipo = det.get("type") or ""
+        j.generos = list(det.get("generos") or [])
+        j.idiomas = list(det.get("idiomas") or [])
         j.tokens = etiquetas_do_jogo(det.get("tokens") or [], fonte.tags(appid))
         progresso(n, len(appids), j.nome)
         j.gratis = bool(det.get("is_free"))
@@ -901,7 +938,7 @@ def coletar_jogos(cfg: dict, fonte, progresso=None) -> list[Jogo]:
         rev = fonte.analises(appid)
         j.analises_positivas = int(rev.get("total_positive", 0))
         j.analises_total = int(rev.get("total_reviews", 0))
-        j.resumo_analises = rev.get("review_score_desc", "")
+        j.resumo_analises = rotulo_analises(j.analises_positivas, j.analises_total)
 
         j.horas_por_modo, j.horas_fonte = fonte.horas(j.nome)
         jogos.append(j)
@@ -940,6 +977,17 @@ def tipo_visivel(jogo: Jogo, cfg: dict) -> bool:
     return cfg["mostrar_dlcs"] if jogo.tipo == "dlc" else cfg["mostrar_jogos"]
 
 
+def jogo_visivel(jogo: Jogo, cfg: dict) -> bool:
+    """Passa nos filtros da aba. Dentro de gêneros e de idiomas vale "qualquer um dos
+    marcados"; entre tipo, gêneros e idiomas, todos precisam passar. Nada marcado = não filtra."""
+    if not tipo_visivel(jogo, cfg):
+        return False
+    generos, idiomas = cfg["generos_filtro"], cfg["idiomas_filtro"]
+    if generos and not set(generos) & set(jogo.generos):
+        return False
+    return not idiomas or bool(set(idiomas) & set(jogo.idiomas))
+
+
 def pontuar(jogos: list[Jogo], cfg: dict) -> list[Jogo]:
     """Calcula as notas com a config atual e devolve a lista ordenada.
     Pode ser chamado de novo (ex.: ao mexer nos pesos) sem buscar nada na rede."""
@@ -957,9 +1005,9 @@ def pontuar(jogos: list[Jogo], cfg: dict) -> list[Jogo]:
             j.horas = float(manual)
             j.avisos.append("horas manuais")
         else:
-            j.horas, obs = horas_do_modo(j.horas_por_modo, cfg["modo_horas"])
-            if obs:
-                j.avisos.append(obs)
+            j.horas = horas_do_modo(j.horas_por_modo, cfg["modo_horas"])
+            if j.horas is None and j.horas_por_modo:
+                j.avisos.append(f"sem horas de {NOMES_MODO[cfg['modo_horas']]} no HowLongToBeat")
         if j.preco_atual is None and not j.gratis:
             continue
         calcular_notas(j, cfg)
@@ -967,7 +1015,7 @@ def pontuar(jogos: list[Jogo], cfg: dict) -> list[Jogo]:
     if cfg["preco_maximo"]:
         visiveis = [j for j in jogos
                     if j.preco_atual is None or j.preco_atual <= cfg["preco_maximo"]]
-    visiveis = [j for j in visiveis if tipo_visivel(j, cfg)]
+    visiveis = [j for j in visiveis if jogo_visivel(j, cfg)]
     return sorted(visiveis, key=lambda j: (j.nota_final is None, -(j.nota_final or 0)))
 
 

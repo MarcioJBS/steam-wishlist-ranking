@@ -278,3 +278,50 @@ def test_desligar_os_dois_deixa_a_lista_vazia():
     cfg["mostrar_jogos"] = cfg["mostrar_dlcs"] = False
 
     assert rk.pontuar(_lista_mista(), cfg) == []
+
+
+# ---- gêneros e idiomas ------------------------------------------------------
+@pytest.mark.parametrize("texto, esperado", [
+    ("Inglês", ["en"]),
+    ("Inglês<strong>*</strong>, Francês, Português (Brasil), Russo<br><strong>*</strong>idiomas com "
+     "suporte total de áudio", ["en", "pt-br"]),
+    ("English, Portuguese - Brazil, Portuguese - Portugal", ["en", "pt-br"]),
+    ("Português (Portugal), Espanhol", []),   # português de Portugal não conta como PT-BR
+    ("Japonês<strong>*</strong>, Coreano", []),
+    ("", []),
+])
+def test_idiomas_do_jogo_le_ingles_e_portugues_do_brasil(texto, esperado):
+    assert rk.idiomas_do_jogo(texto) == esperado
+
+
+def _jogos_para_filtrar():
+    return [rk.Jogo(appid=1, nome="Acao BR", tipo="game", preco_atual=10.0,
+                    generos=["Ação"], idiomas=["en", "pt-br"]),
+            rk.Jogo(appid=2, nome="RPG EN", tipo="game", preco_atual=10.0,
+                    generos=["RPG", "Indie"], idiomas=["en"]),
+            rk.Jogo(appid=3, nome="Sem dados", tipo="game", preco_atual=10.0)]
+
+
+def _filtrar(**filtros):
+    cfg = rk.carregar_config(rk.PASTA / "inexistente.json")
+    cfg.update(filtros)
+    return sorted(j.nome for j in rk.pontuar(_jogos_para_filtrar(), cfg))
+
+
+def test_sem_filtro_de_genero_nem_idioma_mostra_todos():
+    assert _filtrar() == ["Acao BR", "RPG EN", "Sem dados"]
+
+
+def test_filtro_de_genero_mostra_quem_tem_qualquer_um_dos_marcados():
+    assert _filtrar(generos_filtro=["Ação"]) == ["Acao BR"]
+    assert _filtrar(generos_filtro=["Ação", "Indie"]) == ["Acao BR", "RPG EN"]
+
+
+def test_filtro_de_idioma_pt_br_esconde_quem_nao_tem_ou_nao_se_sabe():
+    assert _filtrar(idiomas_filtro=["pt-br"]) == ["Acao BR"]
+    assert _filtrar(idiomas_filtro=["en"]) == ["Acao BR", "RPG EN"]
+
+
+def test_generos_e_idiomas_juntos_precisam_passar_nos_dois():
+    assert _filtrar(generos_filtro=["RPG"], idiomas_filtro=["pt-br"]) == []
+    assert _filtrar(generos_filtro=["RPG"], idiomas_filtro=["en"]) == ["RPG EN"]
